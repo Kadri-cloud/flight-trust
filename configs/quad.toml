@@ -16,6 +16,11 @@ inertia = [0.01408875, 0.01408875, 0.021915833]   # kg m^2
 # commanded. This is k_f / k_f_nominal in rotor-speed terms, since the action is
 # thrust in newtons. Own choice (1 by definition). Step 1.4 randomises it.
 thrust_coeff = 1.0                           # dimensionless
+# Most thrust one motor can make. Commands are clamped to [0, max_thrust] before
+# thrust_coeff and motor efficiency act. SkyJEPA's real platform is 1.3 kg with a
+# 4:1 thrust-to-weight ratio (notes/target.md, "Real platform" row, p.7):
+# 4 x 1.3 kg x 9.81 m/s^2 / 4 motors = 12.753 N, rounded to 12.75.
+max_thrust = 12.75                           # N, per motor
 # Rotor drag-torque coefficient: yaw torque on the body per newton of rotor thrust
 # (k_m / k_f). Flightmare kappa = 0.016 (quadrotor_env.yaml and the
 # quadrotor_dynamics.cpp default). It is the same value as moment_constant in the

@@ -31,9 +31,13 @@ it spinning pushes back on the body the other way. So a clockwise rotor twists
 the body counter-clockwise (+z), with a torque kappa times its thrust.
 
 Equations (all in deriv())
-  (0) Thrust that motor i actually makes:   T_i = k_T * e_i * u_i
+  (0) Thrust that motor i actually makes:   T_i = k_T * e_i * clamp(u_i, 0, T_max)
+      The command is first clamped: a rotor cannot pull downward, and it cannot
+      push harder than T_max (max_thrust, per motor).
       k_T is the thrust coefficient (thrust_coeff, 1 = exactly as commanded).
       e_i is the motor efficiency switch (1 = healthy, 0.7 = 30% thrust loss).
+      Because the clamp comes first, a motor at 70% efficiency tops out at 70%
+      of T_max.
   (1) Position:      dp/dt = v
   (2) Velocity:      m dv/dt = R (0, 0, sum_i T_i) - R D R^T v + f_wind - m (0, 0, G)
       m = mass + payload, with the payload a point mass at the centre of mass.
@@ -85,7 +89,6 @@ act only in observe(), which returns a new tensor. The true state is never chang
 
 Not modelled, because Step 1.2 does not list them:
   - motor time constant;
-  - thrust limits (any u is applied, even a negative one);
   - ground contact;
   - rotor gyroscopic effects;
   - rotational drag;
@@ -110,6 +113,7 @@ class Params:
     arm_length: torch.Tensor        # (B,)   m
     inertia: torch.Tensor           # (B, 3) kg m^2, diagonal of J
     thrust_coeff: torch.Tensor      # (B,)   thrust made per thrust commanded
+    max_thrust: torch.Tensor        # (B,)   N, commands are clamped to [0, max_thrust]
     torque_coeff: torch.Tensor      # (B,)   m, yaw torque per newton of thrust (kappa)
     drag: torch.Tensor              # (B, 3) N s/m, linear drag along body axes
     wind_force: torch.Tensor        # (B, 3) N, inertial frame
@@ -160,6 +164,7 @@ def deriv(x, u, p):
     """dx/dt for states x (B, 18) and motor thrust commands u (B, 4): equations (0) to (4)."""
     v, r_z, w, R = x[:, 3:6], x[:, 12:15], x[:, 15:18], rotation(x)
     # (0) thrust each motor actually makes
+    u = torch.minimum(u.clamp(min=0), p.max_thrust[:, None])
     T = p.thrust_coeff[:, None] * p.motor_efficiency * u
     T0, T1, T2, T3 = T.unbind(1)
     # (2) m dv/dt = R (0, 0, sum T) - R D R^T v + f_wind - m g e3, where R (0, 0, sum T) = (sum T) r_z

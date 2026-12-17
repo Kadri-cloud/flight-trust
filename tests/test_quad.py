@@ -477,6 +477,48 @@ def test_thrust_coeff_scales_every_rotor():
     assert d[0, 15:18].abs().max().item() < 1e-12
 
 
+def test_motor_commands_are_clamped_to_zero_and_max_thrust():
+    """Each command is clamped to [0, max_thrust] before the thrust coefficient and
+    the motor efficiency act: T_i = k_T e_i clamp(u_i, 0, max_thrust).
+
+    Level 1.3 kg body, cap 12.75 N.
+    (a) 20 N on every motor gives the cap, 4 x 12.75 = 51 N: a_z = 51 / 1.3 - g.
+    (b) A negative command gives no thrust: (-5, h, h, h) acts exactly like (0, h, h, h).
+    (c) A motor at 70% efficiency tops out at 70% of the cap. With 20 N on every
+        motor and motor 0 at 0.7: T = (8.925, 12.75, 12.75, 12.75), total 47.175 N.
+        Motor 0 is 3.825 N short, so tau_x = +a 3.825 and tau_z = -kappa 3.825.
+        Clamping after the efficiency would give 12.75 N on every motor instead.
+    """
+    p = params(1, mass=1.3, max_thrust=12.75)
+    d = quad.deriv(state(), torch.full((1, 4), 20.0, dtype=F64), p)
+    assert torch.allclose(d[0, 3:6], torch.tensor([0, 0, 51 / 1.3 - G], dtype=F64), rtol=0, atol=1e-12)
+
+    h = 1.3 * G / 4
+    neg = quad.deriv(state(w=(1, 2, 3)), torch.tensor([[-5.0, h, h, h]], dtype=F64), p)
+    zero = quad.deriv(state(w=(1, 2, 3)), torch.tensor([[0.0, h, h, h]], dtype=F64), p)
+    assert torch.equal(neg, zero)
+
+    p = params(1, mass=1.3, max_thrust=12.75, arm_length=0.17, torque_coeff=0.016,
+               inertia=[0.014, 0.015, 0.022], motor_efficiency=[0.7, 1.0, 1.0, 1.0])
+    d = quad.deriv(state(), torch.full((1, 4), 20.0, dtype=F64), p)
+    a = 0.17 / math.sqrt(2)
+    wdot = torch.tensor([a * 3.825 / 0.014, a * 3.825 / 0.015, -0.016 * 3.825 / 0.022], dtype=F64)
+    assert torch.allclose(d[0, 3:6], torch.tensor([0, 0, 47.175 / 1.3 - G], dtype=F64), rtol=0, atol=1e-12)
+    assert torch.allclose(d[0, 15:18], wdot, rtol=1e-12, atol=1e-12)
+
+
+def test_thrust_cap_is_per_flight():
+    """Three flights in one batch with caps 12.75, 8 and 5 N, all commanded 10 N per motor.
+
+    Thrust per motor is min(10, cap): 10, 8 and 5 N, so
+    a_z = (40, 32, 20) / 1.3 - g.
+    """
+    p = params(3, mass=1.3, max_thrust=[12.75, 8.0, 5.0])
+    d = quad.deriv(state().repeat(3, 1), torch.full((3, 4), 10.0, dtype=F64), p)
+    want = torch.tensor([[0, 0, 40 / 1.3 - G], [0, 0, 32 / 1.3 - G], [0, 0, 20 / 1.3 - G]], dtype=F64)
+    assert torch.allclose(d[:, 3:6], want, rtol=0, atol=1e-12)
+
+
 def test_sensor_noise_changes_only_the_observation():
     """Noise goes on a copy, and the true state is untouched.
 
