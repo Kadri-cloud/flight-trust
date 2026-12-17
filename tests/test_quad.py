@@ -82,18 +82,24 @@ def energy(x, p):
     return 0.5 * m * (v * v).sum(1) + m * G * z + 0.5 * (p.inertia * w * w).sum(1)
 
 
-def tumble():
-    """Two bodies tumbling freely: motors off, zero drag, no wind.
+@pytest.fixture(scope="module")
+def tumbling():
+    """Two bodies tumbling freely for 20 s: motors off, zero drag, no wind.
 
     Flight 0 spins mostly about its intermediate axis (J_yy). That spin is
     unstable, so the body flips over again and again (the Dzhanibekov effect).
     Flight 1 tumbles about a general axis. Rates stay near 10 rad/s.
+    Returns the parameters and the states at every control step (2,001 of them),
+    shared by the energy and angular-momentum tests.
     """
     p = params(2, mass=[1.3, 0.8], drag=0.0,
                inertia=[[0.010, 0.014, 0.022], [0.020, 0.012, 0.030]])
-    x = torch.cat([state(v=(2, -1, 3), w=(0.1, 10, 0.1)),
-                   state(p=(5, 5, 50), v=(0, 0, -4), R=Rx(1.0) @ Ry(0.3), w=(6, 3, -7))])
-    return x, p
+    xs = [torch.cat([state(v=(2, -1, 3), w=(0.1, 10, 0.1)),
+                     state(p=(5, 5, 50), v=(0, 0, -4), R=Rx(1.0) @ Ry(0.3), w=(6, 3, -7))])]
+    u = torch.zeros(2, 4, dtype=F64)
+    for _ in range(2000):
+        xs.append(quad.step(xs[-1], u, p))
+    return p, xs
 
 
 # ---------------------------------------------------------------- Done-when checks
@@ -152,7 +158,7 @@ def test_free_fall_matches_half_g_t_squared():
         assert (x[:, 0:3] - (x0[:, 0:3] + x0[:, 3:6] * t - fall * t / 2)).abs().max().item() < 1e-9
 
 
-def test_energy_bounded_with_zero_drag():
+def test_energy_bounded_with_zero_drag(tumbling):
     """Done-when: bounded energy with zero drag.
 
     With motors off, zero drag and no wind, the true dynamics conserve the total
@@ -170,31 +176,29 @@ def test_energy_bounded_with_zero_drag():
     here), so a weaker integrator fails.
     The R projection touches only R, not v, z or w, so this test does not depend on it.
     """
-    x, p = tumble()
-    E0 = energy(x, p)
-    scale = 0.5 * (p.inertia * x[:, 15:18] ** 2).sum(1)
-    u = torch.zeros(2, 4, dtype=F64)
-    worst = 0.0
-    for _ in range(2000):
-        x = quad.step(x, u, p)
-        worst = max(worst, ((energy(x, p) - E0).abs() / scale).max().item())
+    p, xs = tumbling
+    E0 = energy(xs[0], p)
+    scale = 0.5 * (p.inertia * xs[0][:, 15:18] ** 2).sum(1)
+    worst = max(((energy(x, p) - E0).abs() / scale).max().item() for x in xs)
     assert worst < 1e-6, worst
 
 
-@pytest.mark.parametrize("dtype, tol", [(torch.float64, 1e-12), (torch.float32, 1e-5)])
-def test_rotation_stays_orthonormal(dtype, tol):
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+def test_rotation_stays_orthonormal(dtype):
     """Done-when: a rotation matrix that stays orthonormal.
 
     Three flights tumble at 10 to 20 rad/s under uneven motor thrusts that change
     every control step, for 10 s (1,000 control steps). After every step, the
     largest entry of R^T R - I and the distance of det R from +1 must stay below tol.
     THIS PASSES ONLY BECAUSE step() RE-ORTHONORMALISES R after every RK4 substep.
-    Plain RK4 shrinks R a little at every step (next test). At 20 rad/s that drift
-    reaches about 3e-7 in 10 s, far above the float64 tolerance.
-    Tolerances: 1e-12 in float64 and 1e-5 in float32, about 4,500 and 80 machine
-    epsilons (2.2e-16 and 1.2e-7). The projection squares the error away at every
-    substep, so only the rounding of the last few products is left.
+    Plain RK4 shrinks R a little at every step (next test), and rounding adds to
+    that. The same runs without the projection reach about 3e-7 in float64 and
+    5e-6 in float32, both above these tolerances.
+    Tolerance: 10 machine epsilons, which is 2.2e-15 in float64 and 1.2e-6 in
+    float32. The projection squares the error away at every substep, so only the
+    rounding of the last few products is left, a few epsilons.
     """
+    tol = 10 * torch.finfo(dtype).eps
     p = params(3, dtype=dtype)
     x = torch.cat([state(w=(15, -10, 8)),
                    state(R=Rx(0.4) @ Ry(-1.0), w=(-3, 12, 5)),
@@ -364,7 +368,7 @@ def test_cuda_float32_matches_cpu_float64():
 
 # ---------------------------------------------------------------- energy and momentum checks beyond Done-when
 
-def test_angular_momentum_constant_in_inertial_frame():
+def test_angular_momentum_constant_in_inertial_frame(tumbling):
     """With no torque, the angular momentum seen from the inertial frame, R J w, is constant.
 
     Energy cannot see two possible sign errors. The gyroscopic term w x Jw does no
@@ -374,14 +378,10 @@ def test_angular_momentum_constant_in_inertial_frame():
     relative to |R J w| at the start. This test uses R, so it relies on the
     projection keeping R a rotation.
     """
-    x, p = tumble()
+    p, xs = tumbling
     momentum = lambda x: (rotation(x) @ (p.inertia * x[:, 15:18])[..., None])[..., 0]  # noqa: E731
-    L0 = momentum(x)
-    u = torch.zeros(2, 4, dtype=F64)
-    worst = 0.0
-    for _ in range(2000):
-        x = quad.step(x, u, p)
-        worst = max(worst, ((momentum(x) - L0).norm(dim=1) / L0.norm(dim=1)).max().item())
+    L0 = momentum(xs[0])
+    worst = max(((momentum(x) - L0).norm(dim=1) / L0.norm(dim=1)).max().item() for x in xs)
     assert worst < 1e-6, worst
 
 
