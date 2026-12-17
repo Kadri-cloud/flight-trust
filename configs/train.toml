@@ -7,12 +7,16 @@ hidden = 96         # GRU width. Model U: 3*96*(22 + 96 + 2) + 96*18 + 18 = 36,3
 
 [train]
 horizon = 50        # steps per training rollout (0.5 s). A window is history + horizon = 60 states, 59 actions
-batch = 512         # windows per update
+batch = 2048        # windows per update
 lr = 1e-3           # Adam, constant
 grad_clip = 1.0     # largest gradient norm
 # An "epoch" here is a fixed number of updates, not a pass over the data. So runs on 100
 # and on 4,000 flights (Step 1.7) get the same number of updates per epoch.
-updates_per_epoch = 500
+updates_per_epoch = 200
+# Batch and epoch length were set from a speed probe, before the first real run (RTX 3060
+# Laptop, model U, one update): batch 512 took 0.147 s, 1024 0.214 s, 2048 0.227 s (3.2 GB),
+# 4096 2.1 s (6.2 GB, past the card). Updates are bound by CPU kernel launches, not the GPU.
+# The first commit had batch 512 and 500 updates per epoch; the stopping rule is unchanged.
 
 [stop]
 # The stopping rule, fixed in this file's first commit, before any training run.

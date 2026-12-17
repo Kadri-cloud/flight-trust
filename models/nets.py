@@ -58,10 +58,19 @@ from torch import nn
 from sim import quad
 
 
+NORM_KEYS = ("x_mean", "x_std", "u_mean", "u_std", "dx_mean", "dx_std")
+
+
 def fit_normaliser(states, actions, flights):
     """Equation (1) over the given flights only. Returns a dict of tensors
     x_mean, x_std (18), u_mean, u_std (4), dx_mean, dx_std (18)."""
-    raise NotImplementedError
+    S, A = states[flights], actions[flights]
+    norm = {}
+    for key, z in (("x", S), ("u", A), ("dx", S[:, 1:] - S[:, :-1])):
+        z = z.flatten(0, 1).double()          # float64 sums over millions of steps
+        norm[key + "_mean"] = z.mean(0).float()
+        norm[key + "_std"] = z.std(0).clamp(min=1e-6).float()
+    return norm
 
 
 class ModelU(nn.Module):
@@ -71,28 +80,56 @@ class ModelU(nn.Module):
 
     def __init__(self, norm, hidden, history=10):
         super().__init__()
-        raise NotImplementedError
+        self.hidden, self.history = hidden, history
+        for key in NORM_KEYS:
+            self.register_buffer(key, norm[key].detach().clone().float())
+        self.gru = nn.GRU(18 + 4, hidden, batch_first=True)
+        self.head = nn.Linear(hidden, 18)
 
     def step(self, xs, us):
         """xs (B, history, 18) and us (B, history, 4), oldest first -> x_next (B, 18)."""
-        raise NotImplementedError
+        s = torch.cat([(xs - self.x_mean) / self.x_std, (us - self.u_mean) / self.u_std], -1)
+        g = self.gru(s)[0][:, -1]
+        return xs[:, -1] + self.dx_mean + self.dx_std * self.head(g)
+
+
+MODELS = {"U": ModelU}
 
 
 def rollout(model, states, actions, steps):
     """Equation (3). Reads only states[:, :history] (B, >= history, 18) and actions (B, >= history - 1 + steps, 4).
     Returns the predicted states (B, steps, 18): x_hat_(t+1) .. x_hat_(t+steps)."""
-    raise NotImplementedError
+    H = model.history
+    xs, preds = states[:, :H], []
+    for k in range(steps):
+        x = model.step(xs, actions[:, k:k + H])     # u_(t+k-9) .. u_(t+k)
+        preds.append(x)
+        xs = torch.cat([xs[:, 1:], x[:, None]], 1)  # drop the oldest state, append the prediction
+    return torch.stack(preds, 1)
 
 
 def rollout_loss(model, states, actions):
     """Equation (4) for windows states (B, history + K, 18), actions (B, history + K - 1, 4).
     Returns (loss, predictions (B, K, 18)). This is what training and validation call."""
-    raise NotImplementedError
+    H = model.history
+    pred = rollout(model, states, actions, states.shape[1] - H)
+    err = (pred - states[:, H:]) / model.x_std
+    return err.pow(2).mean(-1).sum(-1).mean(), pred
 
 
 def rotation_angle(R_true, R_pred):
-    """Equation (5): angle in rad (float64) between rotations (..., 3, 3). R_pred is projected for the metric only."""
-    raise NotImplementedError
+    """Equation (5): angle in rad (float64) between rotations (..., 3, 3). R_pred is projected for the metric only.
+    A non-finite R_pred (a blown-up rollout) gives NaN, so callers can count those apart."""
+    R_true, R_pred = R_true.double(), R_pred.double()
+    bad = ~torch.isfinite(R_pred).all(-1).all(-1)
+    R_pred = torch.where(bad[..., None, None], torch.eye(3, dtype=R_pred.dtype, device=R_pred.device), R_pred)
+    U, _, Vh = torch.linalg.svd(R_pred)
+    d = torch.linalg.det(U @ Vh)                     # -1 when the nearest orthogonal matrix is a reflection
+    R_pred = (U * torch.stack([torch.ones_like(d), torch.ones_like(d), d], -1)[..., None, :]) @ Vh
+    Q = R_true.transpose(-1, -2) @ R_pred
+    q = torch.stack([Q[..., 2, 1] - Q[..., 1, 2], Q[..., 0, 2] - Q[..., 2, 0], Q[..., 1, 0] - Q[..., 0, 1]], -1)
+    angle = torch.atan2(q.norm(dim=-1) / 2, (Q.diagonal(dim1=-2, dim2=-1).sum(-1) - 1) / 2)
+    return angle.masked_fill(bad, float("nan"))
 
 
 def rotations(x):
@@ -102,9 +139,14 @@ def rotations(x):
 
 def save(model, path, info=None):
     """Checkpoint: kind, constructor settings, state dict (with the normaliser) and info."""
-    raise NotImplementedError
+    torch.save({"kind": model.kind, "hidden": model.hidden, "history": model.history,
+                "state_dict": model.state_dict(), "info": info or {}}, path)
 
 
 def load(path, device="cpu"):
     """Rebuild the model a checkpoint holds. Returns (model, info)."""
-    raise NotImplementedError
+    ckpt = torch.load(path, map_location=device, weights_only=True)
+    sd = ckpt["state_dict"]
+    model = MODELS[ckpt["kind"]]({k: sd[k] for k in NORM_KEYS}, ckpt["hidden"], ckpt["history"])
+    model.load_state_dict(sd)
+    return model.to(device), ckpt["info"]

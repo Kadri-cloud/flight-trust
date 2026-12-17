@@ -12,8 +12,14 @@ data:
 	$(PY) -m sim.data
 	$(PY) -m sim.data_report
 
-# Filled in by Steps 1.5-1.6 (train) and Steps 1.7-1.8 (figs).
-train figs:
+# Step 1.5: train model U on the full train split (seed 0) into runs/U_n4000_s0/,
+# then draw figs/step15_training_curve.png and figs/step15_rollout.png
+train:
+	$(PY) -m models.train --model U --seed 0 --flights 4000
+	$(PY) -m models.figs step15
+
+# Filled in by Steps 1.7-1.8.
+figs:
 	@echo make $@: not built yet, see PLAN.md && exit 1
 
 # Animation of four open-loop flights: figs/sim_demo.gif

@@ -1,0 +1,129 @@
+"""Figures for the learned models (PLAN.md Steps 1.5 and 1.6), drawn from saved runs.
+
+    python -m models.figs step15
+
+step15 needs runs/U_n4000_s0 (make train) and draws:
+  figs/step15_training_curve.png  loss per epoch, and the validation errors at 0.5 s;
+  figs/step15_rollout.png         free 2 s rollouts against the truth.
+Rule for the rollout figure, fixed before looking: the first two validation flights,
+history 2.91 .. 3.00 s, rollout 3.01 .. 5.00 s (200 steps), actions from the data.
+It also prints errors at 0.5, 1 and 2 s on all 500 validation flights from the same start,
+and writes them per step to figs/step15_rollout.csv. Non-finite rollouts are counted, not
+averaged. |R^T R - I| (Frobenius) shows how far U's nine R numbers drift from a rotation;
+the angle metric projects R onto a rotation first (models/nets.py equation 5).
+"""
+import csv
+import math
+import pathlib
+import sys
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import torch
+
+from models import nets
+from sim.data import load_config as data_config
+
+FIGS, RUNS = pathlib.Path("figs"), pathlib.Path("runs")
+T0, STEPS, DT = 300, 200, 0.01      # rollout starts after the state at 3.00 s; 2 s; 100 Hz
+MARKS = (50, 100, 200)              # 0.5, 1 and 2 s
+
+
+def read_curve(path):
+    with open(path) as fh:
+        return [{k: float(v) for k, v in row.items()} for row in csv.DictReader(fh)]
+
+
+def training_curve(runs, out):
+    fig, ax = plt.subplots(1, 3, figsize=(14, 4))
+    for (name, run), colour in zip(runs.items(), ("C0", "C3")):
+        c = read_curve(run / "curve.csv")
+        _, info = nets.load(run / "model.pt")
+        ep = [r["epoch"] for r in c]
+        ax[0].plot(ep, [r["train_loss"] for r in c], "--", color=colour, label=f"{name} train (mean over epoch)")
+        ax[0].plot(ep, [r["val_loss"] for r in c], "-", color=colour, label=f"{name} validation")
+        ax[1].plot(ep, [100 * r["val_pos_m"] for r in c], color=colour, label=name)
+        ax[2].plot(ep, [r["val_angle_deg"] for r in c], color=colour, label=name)
+        for a in ax:
+            a.axvline(info["best_epoch"], color=colour, ls=":", lw=1)
+        ax[0].plot([], [], ":", color=colour, label=f"{name} kept: epoch {info['best_epoch']}, stop: {info['stop']} at {info['epochs']}")
+    ax[0].set(yscale="log", xlabel="epoch (200 updates of 2048 windows)", ylabel="loss (eq. 4, sum over 50 steps)",
+              title="Rollout loss")
+    ax[1].set(xlabel="epoch", ylabel="cm", title="Validation position error at 0.5 s (mean)")
+    ax[2].set(xlabel="epoch", ylabel="deg", title="Validation rotation error at 0.5 s (mean)")
+    ax[0].legend(fontsize=7)
+    for a in ax[1:]:
+        a.set_ylim(bottom=0)
+        a.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out, dpi=130)
+    print(f"wrote {out}")
+
+
+@torch.no_grad()
+def rollouts(runs, out, device):
+    d = torch.load(data_config()["data"]["out"], weights_only=False)
+    val = d["split"]["val"]
+    models = {name: nets.load(run / "model.pt", device)[0].eval() for name, run in runs.items()}
+    H = next(iter(models.values())).history
+    S = d["states"][val, T0 - H + 1:T0 + STEPS + 1].to(device)        # history + 200 true states
+    A = d["actions"][val, T0 - H + 1:T0 + STEPS].to(device)
+    truth = S[:, H:].cpu()
+    t = DT * torch.arange(1, STEPS + 1)
+    err, rows = {}, {"t_s": t.tolist()}
+    for name, m in models.items():
+        pred = nets.rollout(m, S, A, STEPS).cpu()
+        pos = (pred[..., :3] - truth[..., :3]).norm(dim=-1)
+        ang = torch.rad2deg(nets.rotation_angle(nets.rotations(truth), nets.rotations(pred)))
+        R = nets.rotations(pred).double()
+        drift = (R.transpose(-1, -2) @ R - torch.eye(3, dtype=torch.float64)).flatten(-2).norm(dim=-1)
+        err[name] = pred, ang
+        rows[f"{name}_pos_m_mean"] = pos.nanmean(0).tolist()
+        rows[f"{name}_angle_deg_mean"] = ang.nanmean(0).tolist()
+        print(f"\nModel {name}, {len(val)} validation flights, rollout from t = 3 s:")
+        print("| horizon | position error m: mean / median | rotation error deg: mean / median | non-finite | mean |R^T R - I| |")
+        print("| --- | --- | --- | --- | --- |")
+        for k in MARKS:
+            p, a, r = pos[:, k - 1], ang[:, k - 1], drift[:, k - 1]
+            ok = torch.isfinite(p) & torch.isfinite(a)
+            print(f"| {k * DT:.1f} s | {p[ok].mean():.4f} / {p[ok].median():.4f} | {a[ok].mean():.3f} / {a[ok].median():.3f} "
+                  f"| {int((~ok).sum())} | {r[ok].mean():.2e} |")
+    with open(out.with_suffix(".csv"), "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(rows)
+        w.writerows(zip(*rows.values()))
+
+    fig, ax = plt.subplots(2, 4, figsize=(16, 6.5), sharex=True)
+    labels = ("x", "y", "z")
+    for row, f in enumerate((0, 1)):
+        for j in range(3):
+            ax[row, j].plot(t, truth[f, :, j], "k-", lw=2, label="truth")
+        for (name, (pred, ang)), colour in zip(err.items(), ("C0", "C3")):
+            for j in range(3):
+                ax[row, j].plot(t, pred[f, :, j], "--", color=colour, label=f"model {name}")
+            ax[row, 3].plot(t, ang[f], color=colour, label=f"model {name}")
+        for j in range(3):
+            ax[row, j].set(ylabel=f"p{labels[j]} (m)", title=f"validation flight {int(val[f])}: p{labels[j]}")
+        ax[row, 3].set(ylabel="deg", title=f"flight {int(val[f])}: rotation angle error")
+        for a in ax[row]:
+            for k in (50, 200):
+                a.axvline(k * DT, color="grey", ls=":", lw=1)
+    for a in ax[1]:
+        a.set_xlabel("time since the last true state (s); dotted: 0.5 s and 2 s")
+    ax[0, 0].legend(fontsize=8)
+    ax[0, 3].legend(fontsize=8)
+    fig.suptitle("Free rollout from t = 3 s: 10 true states of history, then the model's own predictions; actions from the data")
+    fig.tight_layout()
+    fig.savefig(out, dpi=130)
+    print(f"wrote {out} and {out.with_suffix('.csv')}")
+
+
+if __name__ == "__main__":
+    which = sys.argv[1]
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    FIGS.mkdir(exist_ok=True)
+    runs = {"step15": {"U": RUNS / "U_n4000_s0"}}[which]
+    training_curve(runs, FIGS / f"{which}_training_curve.png")
+    rollouts(runs, FIGS / f"{which}_rollout.png", device)

@@ -126,6 +126,8 @@ def test_non_rotation_is_projected_for_the_metric_only():
     assert abs(nets.rotation_angle(torch.eye(3, dtype=torch.float64)[None], 1.3 * R[None]).item() - 0.7) < 1e-9
     flipped = R @ torch.diag(torch.tensor([1.0, 1.0, -1.0], dtype=torch.float64))   # det -1: not a rotation
     assert math.isfinite(nets.rotation_angle(R[None], flipped[None]).item())
+    diverged = torch.full((3, 3), float("nan"), dtype=torch.float64)     # a blown-up rollout
+    assert nets.rotation_angle(torch.stack([R, R]), torch.stack([R, diverged])).isnan().tolist() == [False, True]
 
 
 def test_rotations_reads_the_state_layout():
