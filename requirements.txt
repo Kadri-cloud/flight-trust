@@ -1,0 +1,11 @@
+# Python 3.11. Install with uv (picks the CUDA build of torch for your GPU):
+#   uv venv --python 3.11 .venv
+#   uv pip install -r requirements.txt --torch-backend auto
+# or with plain pip into any Python 3.11 venv (CPU torch on Windows):
+#   pip install -r requirements.txt
+torch==2.14.1
+numpy==2.4.6
+scipy==1.17.1
+pandas==3.1.2
+matplotlib==3.11.2
+pytest==9.2.0
