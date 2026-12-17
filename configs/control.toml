@@ -46,17 +46,22 @@ dt = 0.05           # s, model step: ONE RK4 step of sim.quad.rk4, then the R pr
 horizon = 15        # model steps (0.75 s), as SkyJEPA Table II
 samples = 512       # rollouts per flight per decision, as SkyJEPA Table II
 decide_every = 5    # control steps of 10 ms per decision: decide at 20 Hz, hold each action 50 ms
-temperature = 0.03  # lambda in exp(-cost / lambda); median effective sample size about 70 of 512
+# lambda_rel: the softmax temperature is lambda_rel x (median cost - lowest cost), per flight,
+# per decision (control/mppi.py step 4). Median effective sample size about 44 of 512.
+temperature = 0.1
 # Noise std on (collective thrust N, roll torque N m, pitch torque N m, yaw torque N m),
 # mapped to the four motors by the mixer. A torque of 0.03 N m changes the roll or pitch rate
 # by 0.1 rad/s in one 50 ms step (J = 0.0141 kg m^2). The collective 0.6 N is SkyJEPA's
 # (Table II, units not stated).
-# Tuning, 8 flights in all, each scored on the three paths:
-# - SkyJEPA's torque entries (0.15, 0.15, 0.05) read as N m spun most rollouts out of
-#   control within the 0.75 s horizon: 0.19 to 0.84 m RMS at lambda = 1, 0.1 and 0.01.
-#   Those values are probably body-rate commands, not torques.
-# - With these torques: lambda = 0.1 gave 0.04 to 0.13 m, 0.03 gave 0.02 to 0.04 m and
-#   0.01 gave 0.02 to 0.06 m. Seeds 1 and 2 at 0.03 gave 0.01 to 0.03 m.
+# Tuning record (RMS over 2-12 s on hover, circle, figure-of-eight):
+# - Fixed temperature, SkyJEPA's torque entries (0.15, 0.15, 0.05) read as N m: 0.19 to
+#   0.84 m at lambda = 1, 0.1 and 0.01. My guess (not measured): those entries are body-rate
+#   commands, and as torques they shake the attitude too much within the 0.75 s horizon.
+# - Fixed temperature, these torques: lambda = 0.1 gave 0.04 to 0.13 m; 0.03 gave 0.02 to
+#   0.04 m on three GPU seeds, but on CPU the circle ran away (32.9 m), and 10 flights per
+#   path on GPU had 2 of 10 circles fail (0.16 m, 1.18 m).
+# - Spread-scaled temperature (the form now used): lambda_rel = 0.1 and 0.2 both passed
+#   30 of 30 flights (10 per path), worst 0.032 m.
 noise = [0.6, 0.03, 0.03, 0.01]
 # Cost per model step: q_pos |p - p_ref|^2 + q_vel |v - v_ref|^2 + q_rate |w|^2 + q_yaw (r_x . e_y)^2
 q_pos = 1.0

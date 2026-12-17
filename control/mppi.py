@@ -25,10 +25,16 @@ One decision, for each flight:
         S_k = sum_j  q_pos |p - p_ref|^2 + q_vel |v - v_ref|^2 + q_rate |w|^2 + q_yaw (r_x . e_y)^2
     r_x . e_y is the y component of the body x axis, which is sin(yaw) when level.
     Position and velocity do not depend on yaw, so this term stops yaw drifting.
-(4) Weights, softmax per flight with temperature lambda:
-        w_k = exp(-(S_k - min S) / lambda) / sum_k' exp(-(S_k' - min S) / lambda)
+(4) Weights, softmax per flight, with the temperature scaled by that flight's cost spread:
+        lambda  = lambda_rel (median S - min S)
+        w_k     = exp(-(S_k - min S) / lambda) / sum_k' exp(-(S_k' - min S) / lambda)
     Subtracting min S changes no weight; it only stops exp() underflowing.
-    torch.softmax(-S / lambda) does exactly this inside.
+    Why scale lambda: cost gaps grow with the square of the tracking error. A fixed
+    lambda small enough to track to 2 cm put all the weight on one sample (effective
+    sample size 1) once the error passed about 10 cm. The plan then became as noisy
+    as one sample, and 2 of 10 circle flights ran away (one to 1.2 m RMS). Divided by
+    the spread, the softmax keeps a similar share of samples at any error size. The
+    median, unlike the max or mean, ignores the few rollouts that tumble.
 (5) New plan: U = sum_k w_k V_k. This is a weighted mean of clamped samples, so it
     is inside [0, max_thrust] too. Apply U_0 for 50 ms. Then shift U one step
     forward for the next decision (warm start), repeating its last action.
@@ -84,7 +90,9 @@ class MPPI:
                      + c["q_rate"] * s[..., 15:18].pow(2).sum(-1)
                      + c["q_yaw"] * s[..., 7].pow(2))
         # (4) weights per flight, (5) weighted mean, then shift the plan one step
-        w = torch.softmax(-S / c["temperature"], dim=1)                  # (B, K)
+        S_min = S.min(1, keepdim=True).values
+        lam = c["temperature"] * (S.median(1, keepdim=True).values - S_min)
+        w = torch.softmax(-(S - S_min) / lam, dim=1)                     # (B, K)
         self.ess = 1 / w.pow(2).sum(1)                                   # effective sample size, for tuning
         U = (w[..., None, None] * V).sum(1)
         self.U = torch.cat([U[:, 1:], U[:, -1:]], 1)
