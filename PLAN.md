@@ -63,7 +63,7 @@ Write `sim/quad.py`, a rigid-body quadrotor.
 - `control/pid.py`: a cascaded position and attitude controller.
 - `control/mppi.py`: a sampling-based predictive controller that uses the exact simulator equations with nominal parameters as its model.
 
-* [ ] **Done when:** both track hover, a circle and a figure-of-eight with a root-mean-square position error under 0.1 m in nominal conditions.
+* [x] **Done when:** both track hover, a circle and a figure-of-eight with a root-mean-square position error under 0.1 m in nominal conditions.
 
 ### Step 1.4: Generate the data
 
