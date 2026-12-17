@@ -1,7 +1,7 @@
 # One target per job. Uses the project venv if it exists, else whatever `python` is on PATH.
 PY := $(firstword $(wildcard .venv/Scripts/python.exe .venv/bin/python) python)
 
-.PHONY: test data train figs
+.PHONY: test data train figs demo
 
 test:
 	$(PY) -m pytest -q
@@ -9,3 +9,7 @@ test:
 # Filled in by Step 1.4 (data), Steps 1.5-1.6 (train) and Steps 1.7-1.8 (figs).
 data train figs:
 	@echo make $@: not built yet, see PLAN.md && exit 1
+
+# Animation of four open-loop flights: figs/sim_demo.gif
+demo:
+	$(PY) -m sim.demo
