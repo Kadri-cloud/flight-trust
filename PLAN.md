@@ -56,7 +56,7 @@ Write `sim/quad.py`, a rigid-body quadrotor.
 
 **Speed.** Write the simulator, and later the predictive controller, in PyTorch so that one call advances many flights at once. Project 2 needs tens of thousands of flights, and flying them one at a time is too slow.
 
-- [ ] **Done when:** tests pass for hover at thrust equal to weight, free fall matching g·t²/2, bounded energy with zero drag, and a rotation matrix that stays orthonormal.
+- [x] **Done when:** tests pass for hover at thrust equal to weight, free fall matching g·t²/2, bounded energy with zero drag, and a rotation matrix that stays orthonormal.
 
 ### Step 1.3: Build the classical controllers
 
