@@ -48,15 +48,55 @@ import torch
 from sim import quad
 
 
+CONTROL_DT = quad.DT * quad.SUBSTEPS   # 10 ms
+
+
 def mix(F, tau, p):
     """Motor thrusts (B, 4) giving collective thrust F (B,) and body torque tau (B, 3). Not clamped."""
-    raise NotImplementedError
+    f = F / 4
+    x = tau[:, 0] / (4 * p.arm_length / 2 ** 0.5)
+    y = tau[:, 1] / (4 * p.arm_length / 2 ** 0.5)
+    z = tau[:, 2] / (4 * p.torque_coeff)
+    return torch.stack([f - x - y + z, f - x + y - z, f + x + y + z, f + x - y - z], 1)
+
+
+def vee(M):
+    """Inverse of quad.hat: the vector w (B, 3) with [w]x = M, read from the skew part of M."""
+    return torch.stack([M[:, 2, 1], M[:, 0, 2], M[:, 1, 0]], -1)
 
 
 class PID:
     def __init__(self, batch, cfg, dtype=torch.float64, device="cpu"):
-        raise NotImplementedError
+        g = cfg["pid"]
+        self.p = quad.load_params(batch, dtype=dtype, device=device)   # nominal, never the plant's
+        self.kp, self.kd, self.ki, self.i_max = g["kp"], g["kd"], g["ki"], g["i_max"]
+        self.k_att = torch.tensor(g["k_att"], dtype=dtype, device=device)
+        self.k_rate = torch.tensor(g["k_rate"], dtype=dtype, device=device)
+        self.integral = torch.zeros(batch, 3, dtype=dtype, device=device)
+        self.e3 = torch.tensor([0.0, 0.0, 1.0], dtype=dtype, device=device)
+        self.x_c = torch.tensor([1.0, 0.0, 0.0], dtype=dtype, device=device).expand(batch, 3)
 
     def __call__(self, x, t, ref):
         """Motor thrusts (B, 4) for state x (B, 18) at time t (s). ref(t_tensor) gives p, v, a of shape (B, T, 3)."""
-        raise NotImplementedError
+        p = self.p
+        x = x.to(self.e3)
+        p_ref, v_ref, a_ref = (r[:, 0].to(x) for r in ref(torch.tensor([t], dtype=torch.float64)))
+        v, w, R = x[:, 3:6], x[:, 15:18], quad.rotation(x)
+        # (1) position loop
+        e_p = p_ref - x[:, 0:3]
+        self.integral = (self.integral + e_p * CONTROL_DT).clamp(-self.i_max, self.i_max)
+        a_des = a_ref + self.kp * e_p + self.kd * (v_ref - v) + self.ki * self.integral
+        # (2) thrust vector f = m (a_des + g e3) + R D R^T v, collective F = f . r_z
+        drag = torch.einsum("bij,bj->bi", R, p.drag * torch.einsum("bji,bj->bi", R, v))
+        f = (p.mass + p.payload)[:, None] * (a_des + quad.G * self.e3) + drag
+        F = (f * x[:, 12:15]).sum(1)
+        # (3) desired attitude, yaw 0
+        z_d = f / f.norm(dim=1, keepdim=True)
+        y_d = torch.linalg.cross(z_d, self.x_c)
+        y_d = y_d / y_d.norm(dim=1, keepdim=True)
+        R_d = torch.stack([torch.linalg.cross(y_d, z_d), y_d, z_d], -1)   # columns x_d, y_d, z_d
+        # (4) attitude loop
+        e_R = 0.5 * vee(R_d.transpose(1, 2) @ R - R.transpose(1, 2) @ R_d)
+        tau = p.inertia * (-self.k_att * e_R - self.k_rate * w) + torch.linalg.cross(w, p.inertia * w)
+        # (5) motor mixing, then the motors' limits
+        return torch.minimum(mix(F, tau, p).clamp(min=0), p.max_thrust[:, None])

@@ -73,7 +73,11 @@ def test_mixer_round_trip_through_the_simulator():
 def test_mppi_model_is_the_simulator_with_one_coarse_rk4_step():
     """MPPI's model is sim.quad.rk4 with dt = 50 ms, then the R projection: the same
     equations, but one RK4 step where the plant takes 5 control steps of 5 RK4 steps
-    of 2 ms. From a tilted, spinning, moving state, the gap after 50 ms is small."""
+    of 2 ms. From a tilted, spinning, moving state, the gap after 50 ms is small.
+    Measured with this seed: p 8.7e-6 m, v 1.5e-4 m/s, R 2.1e-5, w 4.7e-7 rad/s.
+    The body rate changes by up to 4 rad/s in this step. The tolerances below have
+    about 10x margin. (A first single bound of 1e-4 on all 18 numbers, guessed before
+    measuring, failed on v.)"""
     B = 8
     g = torch.Generator().manual_seed(1)
     p = quad.load_params(B, dtype=F64)
@@ -87,8 +91,11 @@ def test_mppi_model_is_the_simulator_with_one_coarse_rk4_step():
     fine = x
     for _ in range(5):
         fine = quad.step(fine, u, p)
-    coarse = model(x, u)
-    assert (coarse - fine).abs().max() < 1e-4
+    gap = (model(x, u) - fine).abs()
+    assert gap[:, 0:3].max() < 1e-4      # m
+    assert gap[:, 3:6].max() < 1e-3      # m/s
+    assert gap[:, 6:15].max() < 1e-4     # entries of R
+    assert gap[:, 15:18].max() < 1e-5    # rad/s
 
 
 def test_mppi_actions_stay_inside_the_thrust_limits():
@@ -102,7 +109,7 @@ def test_mppi_actions_stay_inside_the_thrust_limits():
     x[1, 15:18] = torch.tensor([8.0, -8.0, 0.0])                                   # tumbling fast
     ref = lambda t: track.references(["hover", "hover"], t, CFG)
     for k in range(10):
-        u = ctrl(x, 0.01 * k, ref)
+        u = ctrl(x, 0.01 * k, ref).cpu()
         assert u.shape == (2, 4)
         assert (u >= 0).all() and (u <= quad.load_params(1).max_thrust).all()
 

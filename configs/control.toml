@@ -26,11 +26,15 @@ period = 10.0       # s (T)
 
 [pid]
 # Position loop: a_des = a_ref + kp e_p + kd e_v + ki integral(e_p).
-# kp = wn^2, kd = 2 zeta wn with wn = 4 rad/s, zeta = 0.9. Small ki for steady pushes (Step 1.8).
-kp = 16.0           # 1/s^2
-kd = 7.2            # 1/s
-ki = 2.0            # 1/s^3
-i_max = 0.5         # m s, cap on each axis of the integral, so the start-up offset cannot wind it up
+# The error then obeys s^3 + kd s^2 + kp s + ki = 0. Roots placed at -1 rad/s and a pair with
+# wn = 4 rad/s, zeta = 0.9: (s + 1)(s^2 + 7.2 s + 16) = s^3 + 8.2 s^2 + 23.2 s + 16.
+# The integral is for steady pushes the controller is not told about (Step 1.8 payload, wind).
+# Nominal flight does not need it. A first try with ki = 2 (kp = 16, kd = 7.2) left a slow root near
+# -0.13 rad/s, which the start-up offset wound up: 2.2 cm RMS on the circle instead of 1.6 cm.
+kp = 23.2           # 1/s^2
+kd = 8.2            # 1/s
+ki = 16.0           # 1/s^3
+i_max = 0.3         # m s, cap on each axis of the integral: ki i_max = 4.8 m/s^2, about half of g
 # Attitude loop, per body axis (roll, pitch, yaw): angular acceleration = -k_att e_R - k_rate w.
 # Roll and pitch: wn = 20 rad/s (5x the position loop), zeta = 0.7.
 # Yaw: wn = 4 rad/s, because rotor drag gives little yaw torque (kappa = 0.016 m against a = 0.12 m).
@@ -42,11 +46,18 @@ dt = 0.05           # s, model step: ONE RK4 step of sim.quad.rk4, then the R pr
 horizon = 15        # model steps (0.75 s), as SkyJEPA Table II
 samples = 512       # rollouts per flight per decision, as SkyJEPA Table II
 decide_every = 5    # control steps of 10 ms per decision: decide at 20 Hz, hold each action 50 ms
-temperature = 1.0   # lambda in exp(-cost / lambda)
+temperature = 0.03  # lambda in exp(-cost / lambda); median effective sample size about 70 of 512
 # Noise std on (collective thrust N, roll torque N m, pitch torque N m, yaw torque N m),
-# mapped to the four motors by the mixer. Values from SkyJEPA Table II, whose units and
-# channels are not stated; read here as collective plus three torques.
-noise = [0.6, 0.15, 0.15, 0.05]
+# mapped to the four motors by the mixer. A torque of 0.03 N m changes the roll or pitch rate
+# by 0.1 rad/s in one 50 ms step (J = 0.0141 kg m^2). The collective 0.6 N is SkyJEPA's
+# (Table II, units not stated).
+# Tuning, 8 flights in all, each scored on the three paths:
+# - SkyJEPA's torque entries (0.15, 0.15, 0.05) read as N m spun most rollouts out of
+#   control within the 0.75 s horizon: 0.19 to 0.84 m RMS at lambda = 1, 0.1 and 0.01.
+#   Those values are probably body-rate commands, not torques.
+# - With these torques: lambda = 0.1 gave 0.04 to 0.13 m, 0.03 gave 0.02 to 0.04 m and
+#   0.01 gave 0.02 to 0.06 m. Seeds 1 and 2 at 0.03 gave 0.01 to 0.03 m.
+noise = [0.6, 0.03, 0.03, 0.01]
 # Cost per model step: q_pos |p - p_ref|^2 + q_vel |v - v_ref|^2 + q_rate |w|^2 + q_yaw (r_x . e_y)^2
 q_pos = 1.0
 q_vel = 0.1
