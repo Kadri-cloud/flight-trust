@@ -1,0 +1,35 @@
+# Nominal quadrotor for sim/quad.py (PLAN.md Step 1.2). SI units throughout.
+# sim.quad.load_params(B) copies every value to each of the B flights. Edit rows of
+# the returned tensors to give flights different values (Step 1.4 randomises them).
+
+[vehicle]
+# SkyJEPA's real vehicle (arXiv 2606.23444v2, p.7, Sec. V-A).
+mass = 1.3                                   # kg
+# Centre of mass to each rotor. Flightmare default arm_l, from
+# uzh-rpg/flightmare flightlib/configs/quadrotor_env.yaml. SkyJEPA cites
+# Flightmare as [53] for its simulated dynamics.
+arm_length = 0.17                            # m
+# Diagonal inertia (Jxx, Jyy, Jzz). Flightmare's rule J = m l^2 / 12 * diag(4.5, 4.5, 7)
+# (flightlib/src/dynamics/quadrotor_dynamics.cpp), here with m = 1.3 kg and l = 0.17 m.
+inertia = [0.01408875, 0.01408875, 0.021915833]   # kg m^2
+# Thrust coefficient: newtons a rotor makes per newton commanded. 1 means exactly as
+# commanded. This is k_f / k_f_nominal in rotor-speed terms, since the action is
+# thrust in newtons. Own choice (1 by definition). Step 1.4 randomises it.
+thrust_coeff = 1.0                           # dimensionless
+# Rotor drag-torque coefficient: yaw torque on the body per newton of rotor thrust
+# (k_m / k_f). Flightmare kappa = 0.016 (quadrotor_env.yaml and the
+# quadrotor_dynamics.cpp default). It is the same value as moment_constant in the
+# RotorS hummingbird model (ethz-asl/rotors_simulator, hummingbird.xacro).
+torque_coeff = 0.016                         # m
+# Linear aerodynamic drag in body axes: force = -R diag(drag) R^T v.
+# Own choice: the midpoint of SkyJEPA's randomisation range D in [0.1, 0.5]
+# (Table I, p.8). SkyJEPA gives no units; they are read here as N s/m.
+drag = [0.3, 0.3, 0.3]                       # N s/m
+
+[switches]
+# All off. Each is per flight once loaded.
+wind_force = [0.0, 0.0, 0.0]                 # N, inertial frame, constant
+payload = 0.0                                # kg, point mass at the centre of mass
+motor_efficiency = [1.0, 1.0, 1.0, 1.0]      # share of thrust each motor keeps (0.7 = 30% loss)
+noise_std = [0.0, 0.0, 0.0, 0.0]             # observation noise: position m, velocity m/s, attitude rad, body rate rad/s
+dropout_prob = 0.0                           # chance per control step that the observation is stale
