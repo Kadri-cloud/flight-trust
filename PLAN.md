@@ -42,7 +42,7 @@ Projects 1 and 2 are the must-do pair. Project 3 is desk work that a co-author c
 
 From the SkyJEPA paper, copy into `notes/target.md` its state and action definitions, model size, training data size, control rate, tasks and reported errors. These are the numbers you try to match.
 
-- [ ] **Done when:** the table is filled in and every number has a page reference.
+- [x] **Done when:** the table is filled in and every number has a page reference.
 
 ### Step 1.2: Build the simulator
 
