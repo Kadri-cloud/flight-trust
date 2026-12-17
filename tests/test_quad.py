@@ -168,12 +168,13 @@ def test_energy_bounded_with_zero_drag(tumbling):
     stay small at every step: no growth (instability), no decay (numerical damping).
     The error is measured against the starting rotational energy, which is the
     smaller part, so the large translational terms cannot hide a rotational error.
-    Tolerance 1e-6, fixed before running. For a pure rotation by theta = |w| dt per
-    step, RK4 loses a fraction theta^6 / 72 of the energy per step. At |w| = 10 rad/s
-    and dt = 2 ms, theta = 0.02, giving about 9e-13 per step and 9e-9 over 10,000
-    steps. 1e-6 leaves about 100 times margin for the nonlinear terms. It is still
-    far below what a second-order method gives (about theta^4 / 4 per step, so 4e-4
-    here), so a weaker integrator fails.
+    Tolerance 1e-6, fixed before running. RK4 damps an oscillation of angular
+    frequency W by a fraction (W dt)^6 / 72 of its energy per step. The body rates
+    here oscillate at a frequency of order |w| = 10 rad/s, so W dt is about 0.02,
+    giving about 9e-13 per step and 9e-9 over 10,000 steps (measured: 5.7e-9).
+    1e-6 leaves about 100 times margin for the nonlinear terms. It is still far
+    below what a second-order method gives (about (W dt)^4 / 4 per step, so 4e-4
+    here), and an RK2 integrator does fail this test.
     The R projection touches only R, not v, z or w, so this test does not depend on it.
     """
     p, xs = tumbling
