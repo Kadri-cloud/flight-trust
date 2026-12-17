@@ -27,3 +27,10 @@ centre_spread = [1.0, 1.0, 0.5]   # m, centre += U(-1, 1) * this, per axis
 # Smooth random push added to each motor command: a first-order low-pass of white noise.
 std = 0.5     # N per motor, stationary standard deviation (hover is 3.2 N per motor)
 tau = 0.05    # s, correlation time
+# Tuning record (500 flights each, GPU, everything else as above):
+# - std 0.25 N: 0 bad flights, peak tilt 28.6 deg.
+# - std 0.5 N: 0 bad flights, peak tilt 29.1 deg (at t = 0.18 s, the start transient; 20.5 deg after 1 s).
+#   The push then makes most of each motor command's motion: action std over time 0.48 N.
+# - std 1.0 N: 24 of 500 flights flipped over. All 24 had thrust_coeff / mass >= 1.25 x nominal: the
+#   PID, which assumes nominal values, then commands only about 1.8 N per motor to hover, so a 1 N push
+#   drives motors to zero and the attitude loop loses authority. Hence 0.5 N.

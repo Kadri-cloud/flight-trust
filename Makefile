@@ -6,8 +6,14 @@ PY := $(firstword $(wildcard .venv/Scripts/python.exe .venv/bin/python) python)
 test:
 	$(PY) -m pytest -q
 
-# Filled in by Step 1.4 (data), Steps 1.5-1.6 (train) and Steps 1.7-1.8 (figs).
-data train figs:
+# Step 1.4: fly 5,000 flights into data/flights.pt (seeds in configs/data.toml),
+# then print the data ranges per split and draw figs/step14_flights.png
+data:
+	$(PY) -m sim.data
+	$(PY) -m sim.data_report
+
+# Filled in by Steps 1.5-1.6 (train) and Steps 1.7-1.8 (figs).
+train figs:
 	@echo make $@: not built yet, see PLAN.md && exit 1
 
 # Animation of four open-loop flights: figs/sim_demo.gif
