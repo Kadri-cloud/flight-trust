@@ -12,8 +12,10 @@ its path.
 
 Equations
 (1) Seeds. Flight i of a dataset with seed S draws ALL its randomness up front, on the
-    CPU, from torch.Generator(seed_i), seed_i = 1_000_000 S + i. So one flight can be
-    regenerated from its stored seed alone, and the flight loop holds no random draws.
+    CPU, from torch.Generator(seed_i), seed_i = 1_000_000 S + i. So a flight's random draws
+    depend only on its seed, not on N or on the other flights, and the flight loop holds no
+    random draws. (Tested: the same seed gives the same data on one device. Not tested: that
+    one flight's states are bit-identical when flown in a batch of a different size.)
 
 (2) Parameters. For theta in (mass, Jxx, Jyy, Jzz, thrust_coeff), each drawn on its own:
         theta = theta_nominal * (1 + s (2 U - 1)),   U ~ U(0, 1),  s = spread = 0.3

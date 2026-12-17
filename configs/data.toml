@@ -31,6 +31,7 @@ tau = 0.05    # s, correlation time
 # - std 0.25 N: 0 bad flights, peak tilt 28.6 deg.
 # - std 0.5 N: 0 bad flights, peak tilt 29.1 deg (at t = 0.18 s, the start transient; 20.5 deg after 1 s).
 #   The push then makes most of each motor command's motion: action std over time 0.48 N.
-# - std 1.0 N: 24 of 500 flights flipped over. All 24 had thrust_coeff / mass >= 1.25 x nominal: the
-#   PID, which assumes nominal values, then commands only about 1.8 N per motor to hover, so a 1 N push
-#   drives motors to zero and the attitude loop loses authority. Hence 0.5 N.
+# - std 1.0 N: 24 of 500 flights flipped over. All 24 had thrust_coeff / mass >= 1.25 x nominal (measured).
+#   Likely cause (not measured): the PID, which assumes nominal values, then commands only about 1.8 N
+#   per motor to hover, so a 1 N push drives motors to zero and the attitude loop loses authority.
+#   Hence 0.5 N, about half the size that crashed.
