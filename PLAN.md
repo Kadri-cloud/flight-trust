@@ -71,7 +71,7 @@ Write `sim/quad.py`, a rigid-body quadrotor.
 - Randomise mass, inertia and thrust coefficients for every flight, starting at plus or minus 30%.
 - Split by flight, never by time step: 80% train, 10% validation, 10% test.
 
-* [ ] **Done when:** a script prints the data ranges, and three random flights look right when plotted.
+* [x] **Done when:** a script prints the data ranges, and three random flights look right when plotted.
 
 ### Step 1.5: Train model U, with no physics inside
 
