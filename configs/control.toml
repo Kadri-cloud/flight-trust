@@ -1,0 +1,55 @@
+# Step 1.3: test paths and the two classical controllers (control/).
+# Read with tomllib by control/track.py, control/pid.py and control/mppi.py. SI units.
+
+[flight]
+seconds = 12.0      # s, length of every test flight, at the 100 Hz control rate
+settle = 2.0        # s, start-up transient left out of the RMS error; 10 s are scored
+height = 1.0        # m, every path is flown at this height
+start_drop = 0.5    # m, each flight starts at rest and level this far below its path's start point
+
+# Why these sizes: moderate, inside the 1-2 m and 1-2 m/s band, and below SkyJEPA's
+# slowest real path (circle, peak 2.45 m/s, notes/target.md). Each scored 10 s window
+# holds whole laps. Thrust is never near its cap: the largest tilt needed is 14 degrees.
+
+[circle]
+# p = (r cos th, r sin th, h), th = 2 pi t / T. Speed 2 pi r / T = 1.88 m/s, constant.
+# Centripetal acceleration 2.37 m/s^2. Two laps in the scored window.
+radius = 1.5        # m (r)
+period = 5.0        # s (T)
+
+[figure8]
+# p = (A sin th, (A / 2) sin 2 th, h), th = 2 pi t / T: a 4 m by 2 m figure-of-eight.
+# Peak speed sqrt(2) A 2 pi / T = 1.78 m/s at the crossing; peak acceleration 1.68 m/s^2.
+# One figure-of-eight in the scored window.
+half_width = 2.0    # m (A)
+period = 10.0       # s (T)
+
+[pid]
+# Position loop: a_des = a_ref + kp e_p + kd e_v + ki integral(e_p).
+# kp = wn^2, kd = 2 zeta wn with wn = 4 rad/s, zeta = 0.9. Small ki for steady pushes (Step 1.8).
+kp = 16.0           # 1/s^2
+kd = 7.2            # 1/s
+ki = 2.0            # 1/s^3
+i_max = 0.5         # m s, cap on each axis of the integral, so the start-up offset cannot wind it up
+# Attitude loop, per body axis (roll, pitch, yaw): angular acceleration = -k_att e_R - k_rate w.
+# Roll and pitch: wn = 20 rad/s (5x the position loop), zeta = 0.7.
+# Yaw: wn = 4 rad/s, because rotor drag gives little yaw torque (kappa = 0.016 m against a = 0.12 m).
+k_att = [400.0, 400.0, 16.0]   # 1/s^2
+k_rate = [28.0, 28.0, 8.0]     # 1/s
+
+[mppi]
+dt = 0.05           # s, model step: ONE RK4 step of sim.quad.rk4, then the R projection
+horizon = 15        # model steps (0.75 s), as SkyJEPA Table II
+samples = 512       # rollouts per flight per decision, as SkyJEPA Table II
+decide_every = 5    # control steps of 10 ms per decision: decide at 20 Hz, hold each action 50 ms
+temperature = 1.0   # lambda in exp(-cost / lambda)
+# Noise std on (collective thrust N, roll torque N m, pitch torque N m, yaw torque N m),
+# mapped to the four motors by the mixer. Values from SkyJEPA Table II, whose units and
+# channels are not stated; read here as collective plus three torques.
+noise = [0.6, 0.15, 0.15, 0.05]
+# Cost per model step: q_pos |p - p_ref|^2 + q_vel |v - v_ref|^2 + q_rate |w|^2 + q_yaw (r_x . e_y)^2
+q_pos = 1.0
+q_vel = 0.1
+q_rate = 0.01
+q_yaw = 1.0
+seed = 0
