@@ -1,7 +1,8 @@
 """Tests for models/nets.py and models/train.py (PLAN.md Step 1.5), written before the model.
 
 Done-when (PLAN.md): validation error stops falling and the training curve is saved.
-That is checked by `make train` (runs/U_n4000_s0/curve.csv, figs/step15_training_curve.png).
+That is checked by `make train` with the pass rule in configs/train.toml [pass]
+(runs/U_n4000_s0_u*/curve.csv, figs/step15_training_curve.png).
 These tests check the pieces on tiny random data, on the CPU.
 """
 import math
@@ -144,12 +145,30 @@ def test_checkpoint_round_trip(tmp_path):
     assert torch.equal(m.step(xs, us), m2.step(xs, us))
 
 
-def test_stopping_rule():
-    rule = dict(patience=5, min_rel=0.01, max_epochs=60)
-    slow = [1.0, 0.95, 0.949, 0.948, 0.947, 0.946]         # no step below 0.99 * 0.95 after epoch 1
-    assert train.stop_check(slow, **rule) == (1, None)
-    assert train.stop_check(slow + [0.945], **rule) == (1, "patience")
-    creep = [1.0, 0.995, 0.989, 0.985]                     # 1.1% below the best over two epochs counts
-    assert train.stop_check(creep, **rule) == (2, None)
-    assert train.stop_check([1.0, 0.5, float("nan")], **rule) == (1, "diverged")
-    assert train.stop_check([0.9 ** i for i in range(60)], **rule) == (59, "max_epochs")
+def test_cosine_learning_rate():
+    n, lr0, lr1 = 101, 1e-3, 1e-5
+    assert math.isclose(train.lr_at(0, n, lr0, lr1), lr0)
+    assert math.isclose(train.lr_at(50, n, lr0, lr1), (lr0 + lr1) / 2)
+    assert math.isclose(train.lr_at(n - 1, n, lr0, lr1), lr1)          # the last update uses lr_final
+    lrs = [train.lr_at(k, n, lr0, lr1) for k in range(n)]
+    assert all(a > b for a, b in zip(lrs, lrs[1:]))
+
+
+def test_pass_rule_compares_the_final_fifth_with_the_best_before_it():
+    updates = [200, 400, 600, 800, 1000]                  # the final fifth of 1000 updates starts after 800
+    rule = dict(n=1000, final_share=0.2, min_rel=0.01)
+    passed, gain = train.pass_rule(updates, [5.0, 4.0, 3.0, 2.99, 2.98], **rule)
+    assert passed and math.isclose(gain, (2.99 - 2.98) / 2.99)
+    passed, gain = train.pass_rule(updates, [5.0, 4.0, 3.0, 2.99, 2.9], **rule)
+    assert not passed and math.isclose(gain, (2.99 - 2.9) / 2.99)
+    assert train.pass_rule(updates, [5.0, 4.0, 3.0, 2.0, 2.5], **rule) == (True, 0.0)   # best before the final fifth
+    passed, gain = train.pass_rule(updates, [5.0, 4.0, float("nan"), 2.99, 2.98], **rule)
+    assert not passed and math.isnan(gain)                # a non-finite loss never passes
+
+
+def test_finished_runs_are_skipped(tmp_path):
+    assert not train.finished(tmp_path / "never_run")
+    nets.save(model_u(), tmp_path / "model.pt", info={"best_update": 200})    # a run cut off part-way
+    assert not train.finished(tmp_path)
+    nets.save(model_u(), tmp_path / "model.pt", info={"best_update": 200, "finished": True})
+    assert train.finished(tmp_path)

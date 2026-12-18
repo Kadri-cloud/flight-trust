@@ -1,5 +1,8 @@
-# Steps 1.5 to 1.7: model size, training and the stopping rule (models/train.py). SI units.
+# Steps 1.5 to 1.7: model size, the training recipe and the pass rule (models/train.py). SI units.
 # Read with tomllib. Every model step is one 10 ms control step of data/flights.pt (100 Hz).
+# Recipe v2, written before its runs. Commit 6d87733 has v1: a constant rate, stopped by patience.
+# Its only full run (U, seed 0, batch 2048, 12,000 updates) stopped at its cap with the
+# validation loss still falling about 0.9% per epoch, so v1 did not pass the Done-when.
 
 [model]
 history = 10        # past states and actions each prediction reads: 10 steps = 0.1 s
@@ -7,31 +10,38 @@ hidden = 96         # GRU width. Model U: 3*96*(22 + 96 + 2) + 96*18 + 18 = 36,3
 
 [train]
 horizon = 50        # steps per training rollout (0.5 s). A window is history + horizon = 60 states, 59 actions
-batch = 2048        # windows per update
-lr = 1e-3           # Adam, constant
+batch = 1024        # windows per update; one training process at a time (speed probe below)
+lr = 1e-3           # Adam. Cosine decay over the run's budget N:
+lr_final = 1e-5     #   lr_k = lr_final + (lr - lr_final) (1 + cos(pi k / (N - 1))) / 2,  k = 0 .. N-1
 grad_clip = 1.0     # largest gradient norm
-# An "epoch" here is a fixed number of updates, not a pass over the data. So runs on 100
-# and on 4,000 flights (Step 1.7) get the same number of updates per epoch.
-updates_per_epoch = 200
-# Batch and epoch length were set from a speed probe, before the first real run (RTX 3060
-# Laptop, model U, one update): batch 512 took 0.147 s, 1024 0.214 s, 2048 0.227 s (3.2 GB),
-# 4096 2.1 s (6.2 GB, past the card). Updates are bound by CPU kernel launches, not the GPU.
-# The first commit had batch 512 and 500 updates per epoch. The [stop] numbers are unchanged,
-# but they count epochs, so the rule changed in updates: the cap fell from 30,000 to 12,000
-# updates and the patience from 2,500 to 1,000. In windows seen, the cap rose from 15.4 M to
-# 24.6 M and the patience from 1.3 M to 2.0 M. The first full run (make train, U, seed 0)
-# stopped at this 60-epoch cap, with the validation loss still falling.
+eval_every = 200    # updates between validation checks (one row of curve.csv each)
+# Speed probe (18 Dec 2026, RTX 3060 Laptop 6 GB, on mains power; model U, all 4,000 train flights
+# on the GPU; notes folder step-1.5-evidence/probe_parallel*.txt). Updates/s per process:
+#   batch 2048: 1 process 5.2 (5.5 on a repeat, 3.5 GB); 2 processes 1.7 each (past 6 GB);
+#               4 processes stalled in warm-up for 16 min (stopped).
+#   batch 1024: 1 process 9.3 (6.2 on a repeat, 1.9 GB); 2 processes 4.2 each (8.4 in total);
+#               4 processes stalled (stopped).
+#   batch 512:  4 processes 3.1 each (12.4 in total, 1.2 GB each).
+# Parallel runs give no gain in updates/s per run, and only 4 x 512 fits 4 at once. The GPU often stays
+# in a low-power state for these launch-bound jobs, so the same job varies by about +-40%.
 
-[stop]
-# The stopping rule, fixed in this file's first commit, before any training run.
-# After every epoch, L_val = the training loss on the fixed validation windows below.
-#   Improvement: L_val < (1 - min_rel_improvement) * L_best. Then L_best = L_val and the
-#   checkpoint is saved, so the saved model is the one with the last counted improvement.
-#   Stop when `patience` epochs in a row bring no improvement, after max_epochs epochs,
-#   or as soon as L_val is not finite (the run diverged).
-patience = 5
+[budget]
+# Updates per run, fixed before the runs. The same recipe and budget serve U and P at every
+# data size in Step 1.7, so a U-versus-P gap is not a gap in training time.
+long = 12000
+short = 3000
+
+[pass]
+# "Validation error stops falling" (PLAN.md Step 1.5 Done-when), fixed before the v2 runs:
+#   b0 = the best validation loss among the checks at or before (1 - final_share) N updates,
+#   b1 = the best validation loss of the whole run,
+#   pass if (b0 - b1) / b0 < min_rel_improvement and no loss was non-finite.
+final_share = 0.2
 min_rel_improvement = 0.01
-max_epochs = 60
+# Plateau check for the Step 1.7 budget, fixed before the v2 runs: the short run's validation
+# position and rotation errors at 0.5 s (kept checkpoints) are each within this share of the
+# long run's. If so, `short` is the Step 1.7 budget.
+plateau_tolerance = 0.05
 
 [val]
 windows_per_flight = 4   # 500 validation flights x 4 = 2,000 fixed rollouts of `horizon` steps

@@ -1,10 +1,12 @@
 """One training script for the learned models (PLAN.md Steps 1.5 to 1.7).
 
-    python -m models.train --model U --seed 0 --flights 4000
+    python -m models.train --model U --seed 0 --flights 4000 --budget short
 
 Settings: configs/train.toml. Data: data/flights.pt (make data).
-Writes runs/<model>_n<flights>_s<seed>/: model.pt (the checkpoint of the last counted
-improvement, loadable with models.nets.load) and curve.csv (one row per epoch).
+Writes runs/<model>_n<flights>_s<seed>_u<updates>/: model.pt (the checkpoint with the lowest
+validation loss, loadable with models.nets.load) and curve.csv (one row per validation check).
+A run whose model.pt is marked finished is skipped, so a sweep can be restarted after an
+interruption. Delete the run's folder to train it again.
 
 (1) Data. The run uses the first n flights of the shuffled train list, and fits the
     normaliser on them only (models/nets.py equation 1). Validation uses all 500
@@ -14,12 +16,22 @@ improvement, loadable with models.nets.load) and curve.csv (one row per epoch).
     s .. s + 59 and actions s .. s + 58. The sampler is seeded by --seed, and so is the
     model's initialisation.
 (3) Update. Loss = nets.rollout_loss (equation 4: a 50-step rollout on the model's own
-    predictions, error summed over the rollout). Adam at a constant rate, gradient norm
-    clipped.
-(4) Epoch and stopping rule: configs/train.toml [stop]. An epoch is a fixed number of
-    updates. After each, the same loss on fixed validation windows (drawn once with a
-    constant seed, independent of --seed). The curve row also logs the mean position
-    error (m) and rotation angle error (deg) at the last rollout step on those windows.
+    predictions, error summed over the rollout). Adam, gradient norm clipped. Every run has
+    a fixed budget of N updates (configs/train.toml [budget]). The same recipe and budget
+    serve U and P at every data size, so a gap between them is not a gap in training time.
+    The learning rate of update k = 0 .. N-1 follows a cosine, from lr down to lr_final:
+        lr_k = lr_final + (lr - lr_final) (1 + cos(pi k / (N - 1))) / 2
+    It starts at lr (cos 0 = 1), is halfway at k = (N - 1) / 2, and ends at lr_final (cos pi = -1).
+(4) Validation every `eval_every` updates: the same loss on fixed validation windows (drawn
+    once with a constant seed, independent of --seed). The curve row also logs the mean
+    position error (m) and rotation angle error (deg) at the last rollout step. The
+    checkpoint with the lowest validation loss is kept. The run stops early only when a
+    loss is not finite (it diverged).
+(5) Pass rule for "validation error stops falling" (PLAN.md Step 1.5), configs/train.toml [pass]:
+        b0 = the best validation loss among the checks at or before (1 - final_share) N updates
+        b1 = the best validation loss of the whole run
+        gain = (b0 - b1) / b0,   pass if gain < min_rel_improvement
+    A run with any non-finite loss does not pass.
 """
 import csv
 import math
@@ -45,21 +57,20 @@ def normaliser_for(data, n):
     return nets.fit_normaliser(data["states"], data["actions"], data["split"]["train"][:n])
 
 
-def stop_check(val_losses, patience, min_rel, max_epochs):
-    """The stopping rule on the validation losses so far (one per epoch).
-    Returns (best, reason): best is the index of the last counted improvement; reason is
-    None to go on, or "diverged", "patience" or "max_epochs" to stop."""
-    best = 0
-    for i, v in enumerate(val_losses):
-        if not math.isfinite(v):
-            return best, "diverged"
-        if v < (1 - min_rel) * val_losses[best]:
-            best = i
-    if len(val_losses) - 1 - best >= patience:
-        return best, "patience"
-    if len(val_losses) >= max_epochs:
-        return best, "max_epochs"
-    return best, None
+def lr_at(k, n, lr0, lr1):
+    """(3): learning rate of update k = 0 .. n-1, cosine from lr0 to lr1."""
+    raise NotImplementedError
+
+
+def pass_rule(updates, val_losses, n, final_share, min_rel):
+    """(5) on the checks so far (updates done at each check, and its validation loss).
+    Returns (passed, gain); gain is NaN if any loss is not finite."""
+    raise NotImplementedError
+
+
+def finished(out):
+    """True when the run folder `out` holds a model.pt marked finished."""
+    raise NotImplementedError
 
 
 def windows(states, actions, flights, starts, length):
