@@ -26,6 +26,7 @@ lr = 1e-3           # Adam. Cosine decay over the run's budget N:
 lr_final = 1e-5     #   lr_k = lr_final + (lr - lr_final) (1 + cos(pi k / (N - 1))) / 2,  k = 0 .. N-1
 grad_clip = 1.0     # largest gradient norm
 eval_every = 200    # updates between validation checks (one row of curve.csv each)
+checkpoint_every = 1000   # updates between resume.pt saves (models/train.py (6)); a multiple of eval_every. Not in the recipe: it does not change results
 # Speed probe (18 Dec 2026, RTX 3060 Laptop 6 GB, on mains power; model U, all 4,000 train flights
 # on the GPU; notes folder step-1.5-evidence/probe_parallel*.txt). Updates/s per process:
 #   batch 2048: 1 process 5.2 (5.5 on a repeat, 3.5 GB); 2 processes 1.7 each (past 6 GB);

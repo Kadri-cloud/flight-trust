@@ -6,7 +6,8 @@ Settings: configs/train.toml. Data: data/flights.pt (make data).
 Writes runs/<model>_n<flights>_s<seed>_u<updates>/: model.pt (the checkpoint with the lowest
 validation loss, loadable with models.nets.load) and curve.csv (one row per validation check).
 A run whose model.pt is marked finished is skipped, so a sweep can be restarted after an
-interruption. Delete the run's folder to train it again.
+interruption. A run cut off part-way continues from its last resume.pt (6). Delete the run's
+folder to train it again.
 
 (1) Data. The run uses the first n flights of the shuffled train list, and fits the
     normaliser on them only (models/nets.py equation 1). Validation uses all 500
@@ -32,6 +33,15 @@ interruption. Delete the run's folder to train it again.
         b1 = the best validation loss of the whole run
         gain = (b0 - b1) / b0,   pass if gain < min_rel_improvement
     A run with any non-finite loss does not pass.
+(6) Resume. Every `checkpoint_every` updates (at a validation check), resume.pt holds:
+    - the model and the Adam state;
+    - the number of updates done, which also fixes the learning rate (3);
+    - the window sampler's generator state (the only random draws during training);
+    - the curve rows so far, the best weights and info, and the wall time.
+    A restarted run with the same recipe continues from it. It ends with the same curve and
+    weights as a run never cut (on the same device type), and its info lists `resumed_from`.
+    Another recipe is refused, as for a finished run. The file is written to a temporary name
+    and then renamed, so a cut during the save cannot spoil it. It is deleted when the run finishes.
 """
 import csv
 import math
@@ -90,10 +100,15 @@ def finished(out, recipe=None):
     info = nets.load(path)[1]
     if not info.get("finished", False):
         return False
-    if recipe is not None and info.get("recipe") != recipe:
-        raise RuntimeError(f"{out} holds a finished run with another recipe:\n  stored {info.get('recipe')}\n"
-                           f"  asked  {recipe}\nDelete or move that folder to train this run.")
+    if recipe is not None:
+        check_recipe(out, "a finished run", info.get("recipe"), recipe)
     return True
+
+
+def check_recipe(out, what, stored, recipe):
+    if stored != recipe:
+        raise RuntimeError(f"{out} holds {what} with another recipe:\n  stored {stored}\n"
+                           f"  asked  {recipe}\nDelete or move that folder to train this run.")
 
 
 def windows(states, actions, flights, starts, length):
@@ -168,13 +183,27 @@ def run(kind, seed, n_flights, budget="short", cfg=None, device=None, root="runs
           f"{t['horizon']}-step rollouts, batch {t['batch']}, {device}")
 
     fields = ["updates", "wall_s", "lr", "train_loss", "val_loss", "val_pos_m", "val_angle_deg", "best"]
-    ups, vals, best_state, reason = [], [], None, "budget"
-    t0, total = time.perf_counter(), torch.zeros((), device=device)
+    start, rows, best_state, wall0, reason = 0, [], None, 0.0, "budget"
+    resume = out / "resume.pt"
+    if resume.exists():                       # (6)
+        state = torch.load(resume, map_location="cpu", weights_only=True)
+        check_recipe(out, "a part-run (resume.pt)", state["info"].get("recipe"), recipe)
+        if state["info"]["device"] != device:
+            raise RuntimeError(f"{resume} was made on {state['info']['device']}; resume it there, not on {device}.")
+        model.load_state_dict(state["model"])
+        opt.load_state_dict(state["opt"])
+        gen.set_state(state["gen"])
+        start, rows, best_state, info, wall0 = (state[key] for key in ("updates", "rows", "best_state", "info", "wall_s"))
+        info["resumed_from"] = info.get("resumed_from", []) + [start]
+        print(f"resuming from update {start} ({resume})")
+    ups, vals = [r["updates"] for r in rows], [r["val_loss"] for r in rows]
+    t0, total = time.perf_counter() - wall0, torch.zeros((), device=device)
     with open(out / "curve.csv", "w", newline="") as fh:
         log = csv.DictWriter(fh, fields)
         log.writeheader()
+        log.writerows(rows)
         model.train()
-        for k in range(N):
+        for k in range(start, N):
             lr = lr_at(k, N, t["lr"], t["lr_final"])
             for group in opt.param_groups:
                 group["lr"] = lr
@@ -198,8 +227,9 @@ def run(kind, seed, n_flights, budget="short", cfg=None, device=None, root="runs
             ups.append(done)
             vals.append(val)
             wall = time.perf_counter() - t0
-            log.writerow(dict(updates=done, wall_s=round(wall, 1), lr=lr, train_loss=train_loss, val_loss=val,
-                              val_pos_m=pos, val_angle_deg=ang, best=int(best)))
+            rows.append(dict(updates=done, wall_s=round(wall, 1), lr=lr, train_loss=train_loss, val_loss=val,
+                             val_pos_m=pos, val_angle_deg=ang, best=int(best)))
+            log.writerow(rows[-1])
             fh.flush()
             print(f"update {done:6d}  lr {lr:.2e}  train {train_loss:.4g}  val {val:.4g}  "
                   f"at {t['horizon']} steps: {pos:.4f} m, {ang:.3f} deg  {'*' if best else ' '}  {wall:.0f} s")
@@ -210,6 +240,11 @@ def run(kind, seed, n_flights, budget="short", cfg=None, device=None, root="runs
             if not (math.isfinite(train_loss) and math.isfinite(val)):
                 reason = "diverged"
                 break
+            if done % t["checkpoint_every"] == 0 and done < N:      # (6)
+                torch.save({"updates": done, "model": model.state_dict(), "opt": opt.state_dict(),
+                            "gen": gen.get_state(), "rows": rows, "best_state": best_state, "info": info,
+                            "wall_s": wall}, out / "resume.tmp")
+                (out / "resume.tmp").replace(resume)
     wall = time.perf_counter() - t0
     passed, gain = pass_rule(ups, vals, N, ps["final_share"], ps["min_rel_improvement"])
     info.update(finished=True, stop=reason, updates_done=ups[-1], wall_s=round(wall, 1),
@@ -217,6 +252,7 @@ def run(kind, seed, n_flights, budget="short", cfg=None, device=None, root="runs
     if best_state is not None:
         model.load_state_dict(best_state)
     nets.save(model, out / "model.pt", info)
+    resume.unlink(missing_ok=True)
     print(f"stop: {reason} after {ups[-1]} updates ({wall / 60:.1f} min, {info['updates_per_s']} updates/s); "
           f"kept update {info.get('best_update')}; final-fifth gain {gain:.2%}: "
           f"{'PASS' if info['passed'] else 'FAIL'}; wrote {out}")
