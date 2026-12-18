@@ -61,3 +61,17 @@ def test_test_flights_stay_locked_until_approved():
     locked = {**CFG, "sweep": {**CFG["sweep"], "use_test_flights": False}}
     with pytest.raises(SystemExit, match="locked"):
         pred.split_flights(data, "test", locked)
+
+
+def test_preflight_refuses_a_mismatched_finished_run_before_any_training(tmp_path):
+    from models import nets
+    cfg = {**CFG, "sweep": {**CFG["sweep"], "smoke_flights": [100], "smoke_seeds": 1}}
+    root = tmp_path / "runs_smoke"
+    out = train.run_dir("U", 0, 100, "smoke", cfg, root)
+    out.mkdir(parents=True)
+    N, t = train.settings(cfg, "smoke")
+    stale = {**train.recipe_for("U", 100, 0, N, t, cfg["model"]), "batch": 4096}      # trained with another batch
+    norm = {k: torch.zeros(18 if k[0] in "xd" else 4) for k in nets.NORM_KEYS}
+    nets.save(nets.ModelU(norm, 8, 10), out / "model.pt", info={"finished": True, "recipe": stale})
+    with pytest.raises(RuntimeError, match="another recipe"):
+        pred.preflight(cfg, smoke=True, root=root)

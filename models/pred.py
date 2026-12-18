@@ -111,8 +111,19 @@ def eval_names(cfg, smoke):
     return {**names, "nominal": ("nominal", 0, 0)}
 
 
+def preflight(cfg, smoke=False, root=None):
+    """Before any training: every finished run folder the sweep would reuse must hold the same recipe,
+    so a changed batch or budget stops the sweep at once, not hours in (train.finished raises)."""
+    root = root or setup(smoke, cfg)[0]
+    budget = setup(smoke, cfg)[1]
+    N, t = train.settings(cfg, budget)
+    for kind, n, seed in sweep_runs(cfg, smoke):
+        train.finished(train.run_dir(kind, seed, n, budget, cfg, root), train.recipe_for(kind, n, seed, N, t, cfg["model"]))
+
+
 def sweep(smoke, split, cfg, device):
     check_split(split, cfg)                        # before any training
+    preflight(cfg, smoke)
     root, budget = setup(smoke, cfg)
     s, m = cfg["sweep"], cfg["model"]
     for kind, n, seed in sweep_runs(cfg, smoke):
@@ -134,7 +145,7 @@ def sweep(smoke, split, cfg, device):
                 w.writerow([j + 1, round(t[j].item(), 3), r["pos_m"][j].item(), r["angle_deg"][j].item(),
                             int(r["nonfinite"][j]), len(S)])
         print(f"{name}: at 0.5 / 1 / 2 s: " + ", ".join(
-            f"{100 * r['pos_m'][k - 1]:.1f} cm {r['angle_deg'][k - 1]:.2f} deg" for k in s["marks_steps"])
+            f"{r['pos_m'][k - 1]:.3f} m {r['angle_deg'][k - 1]:.2f} deg" for k in s["marks_steps"])
             + f"; non-finite at 2 s: {int(r['nonfinite'][-1])} of {len(S)}")
 
 
@@ -174,14 +185,14 @@ def figs(smoke, split, cfg):
     # Table: the full data, mean +- std over seeds
     lines = [f"Open-loop error, mean ± std over seeds ({label}; {full} training flights; "
              f"{s['seeds'] if not smoke else s['smoke_seeds']} seeds; nominal = no learning).", "",
-             "| model | " + " | ".join(f"position at {k / 100:g} s (cm)" for k in marks) + " | "
+             "| model | " + " | ".join(f"position at {k / 100:g} s (m)" for k in marks) + " | "
              + " | ".join(f"rotation at {k / 100:g} s (deg)" for k in marks) + " | non-finite at 2 s |",
              "| --- |" + " --- |" * (2 * len(marks) + 1)]
     for kind, n in [(k, full) for k in s["kinds"]] + [("nominal", 0)]:
         pos = [at(kind, n, "pos_m", k) for k in marks]
         rot = [at(kind, n, "angle_deg", k) for k in marks]
         nf = sum(int(r["nonfinite"][-1]) for r in groups[(kind, n)])
-        lines.append(f"| {kind} | " + " | ".join(f"{100 * a:.1f} ± {100 * b:.1f}" for a, b in pos) + " | "
+        lines.append(f"| {kind} | " + " | ".join(f"{a:.3f} ± {b:.3f}" for a, b in pos) + " | "
                      + " | ".join(f"{a:.2f} ± {b:.2f}" for a, b in rot) + f" | {nf} |")
     table = FIGS / f"step17{tag}_table.md"
     table.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -193,14 +204,14 @@ def figs(smoke, split, cfg):
     fig, ax = plt.subplots(1, 2, figsize=(12, 4.5))
     for kind, n in [(k, full) for k in s["kinds"]] + [("nominal", 0)]:
         t = groups[(kind, n)][0]["t_s"]
-        for a, key, scale in ((ax[0], "pos_m", 100), (ax[1], "angle_deg", 1)):
+        for a, key, scale in ((ax[0], "pos_m", 1), (ax[1], "angle_deg", 1)):
             vals = torch.tensor([r[key] for r in groups[(kind, n)]]) * scale
             mu = vals.mean(0)
             a.plot(t, mu, color=colours[kind], label=kind + ("" if kind == "nominal" else f" ({len(vals)} seeds)"))
             if len(vals) > 1:
                 sd = vals.std(0)
                 a.fill_between(t, mu - sd, mu + sd, color=colours[kind], alpha=0.2)
-    ax[0].set(xlabel="horizon (s)", ylabel="cm", title="Position error (mean over windows; band: ± std over seeds)")
+    ax[0].set(xlabel="horizon (s)", ylabel="m", title="Position error (mean over windows; band: ± std over seeds)")
     ax[1].set(xlabel="horizon (s)", ylabel="deg", title="Rotation error")
     for a in ax:
         a.set_yscale("log")
@@ -214,7 +225,7 @@ def figs(smoke, split, cfg):
     # Figure 2: data efficiency, at 0.5 s and 2 s
     fig, ax = plt.subplots(2, 2, figsize=(12, 8))
     for row, step in enumerate((marks[0], marks[-1])):
-        for col, (key, scale, unit) in enumerate((("pos_m", 100, "cm"), ("angle_deg", 1, "deg"))):
+        for col, (key, scale, unit) in enumerate((("pos_m", 1, "m"), ("angle_deg", 1, "deg"))):
             a = ax[row, col]
             for kind in s["kinds"]:
                 ms = [at(kind, n, key, step) for n in flights]
