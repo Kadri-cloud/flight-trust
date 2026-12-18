@@ -299,3 +299,62 @@ def test_finished_run_with_another_recipe_is_refused(tmp_path):
     nets.save(model_u(), tmp_path / "model.pt", info={"finished": True})      # saved before recipes were stored
     with pytest.raises(RuntimeError, match="another recipe"):
         train.finished(tmp_path, recipe)
+
+
+# ---- Step 1.7: a run cut off part-way resumes from its last resume.pt ----
+
+class Cut(Exception):
+    """Stands in for a crash, a closed laptop or a Colab timeout."""
+
+
+@pytest.fixture
+def fake_flights(tmp_path, monkeypatch):
+    """train.run reads this small random file instead of data/flights.pt."""
+    states, actions = fake_data(n=6, T=80)
+    path = tmp_path / "flights.pt"
+    torch.save({"states": states, "actions": actions,
+                "split": {"train": torch.arange(4), "val": torch.tensor([4, 5]), "test": torch.tensor([5])}}, path)
+    monkeypatch.setattr(train, "data_config", lambda: {"data": {"out": path}})
+
+
+def tiny_run(root, cut_at=None, batch=8):
+    """U for 8 updates on the CPU: a check every 2 updates, a resume.pt every 4. cut_at: stop at that update."""
+    cfg = {**CFG, "tiny": {"updates": 8, "batch": batch, "eval_every": 2, "horizon": 3, "checkpoint_every": 4}}
+    if cut_at is None:
+        return train.run("U", 0, 4, "tiny", cfg, "cpu", root)
+    real = train.lr_at
+
+    def lr_at(k, *rest):          # called once per update, before it
+        if k == cut_at:
+            raise Cut
+        return real(k, *rest)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(train, "lr_at", lr_at)
+        with pytest.raises(Cut):
+            train.run("U", 0, 4, "tiny", cfg, "cpu", root)
+
+
+def curve(root):
+    """curve.csv of the one run under root, without the wall clock."""
+    rows = (next(root.iterdir()) / "curve.csv").read_text().splitlines()
+    return [",".join(c for i, c in enumerate(r.split(",")) if i != 1) for r in rows]
+
+
+def test_a_run_cut_off_and_resumed_ends_as_if_never_cut(tmp_path, fake_flights):
+    tiny_run(tmp_path / "whole")
+    tiny_run(tmp_path / "cut", cut_at=6)                 # updates 5 and 6 are lost; resume.pt holds update 4
+    out = next((tmp_path / "cut").iterdir())
+    assert (out / "resume.pt").exists() and not train.finished(out)
+    info = tiny_run(tmp_path / "cut")
+    assert info["resumed_from"] == [4]
+    assert curve(tmp_path / "cut") == curve(tmp_path / "whole")     # same losses at every check, 6 and 8 included
+    a, b = (nets.load(next((tmp_path / r).iterdir()) / "model.pt")[0].state_dict() for r in ("whole", "cut"))
+    assert all(torch.equal(a[k], b[k]) for k in a)
+    assert not (out / "resume.pt").exists() and train.finished(out)
+
+
+def test_a_cut_off_run_resumes_only_with_the_same_recipe(tmp_path, fake_flights):
+    tiny_run(tmp_path, cut_at=6)
+    with pytest.raises(RuntimeError, match="another recipe"):
+        tiny_run(tmp_path, batch=16)                    # same folder, another batch
