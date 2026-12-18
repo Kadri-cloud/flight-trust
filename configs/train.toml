@@ -3,6 +3,8 @@
 # Recipe v2, written before its runs. Commit 6d87733 has v1: a constant rate, stopped by patience.
 # Its only full run (U, seed 0, batch 2048, 12,000 updates) stopped at its cap with the
 # validation loss still falling about 0.9% per epoch, so v1 did not pass the Done-when.
+# v2 outcome (18 Dec 2026): both v2 runs FAILED their own pass rule (final-fifth gain 1.36% at 12,000 and
+# 1.33% at 3,000 updates, limit 1%), and the plateau check failed (short run 9% / 18% worse). Step 1.5 is not passed.
 
 [model]
 history = 10        # past states and actions each prediction reads: 10 steps = 0.1 s
