@@ -9,6 +9,13 @@
 [model]
 history = 10        # past states and actions each prediction reads: 10 steps = 0.1 s
 hidden = 96         # GRU width. Model U: 3*96*(22 + 96 + 2) + 96*18 + 18 = 36,306 parameters (< 50,000)
+                    # Model P: the same GRU + a 6-number head, 34,560 + 96*6 + 6 = 35,142 parameters
+# Model P: RK4 steps per 10 ms model step (models/nets.py equation 6). 1 = one RK4 step of 10 ms
+# (MPPI's nominal model at a 10 ms step); 5 = the simulator's own 5 x 2 ms. Set to 1 before any P
+# run, for speed: a cost proxy of P ran at 0.66 to 2.1 updates/s with 1 and 0.13 to 0.17 with 5
+# (batch 1024, step-1.5-evidence/probe_parallel_output.txt). How far apart the two integrators are
+# on the nominal equations is measured and reported with Step 1.6, not assumed.
+substeps = 1
 
 [train]
 horizon = 50        # steps per training rollout (0.5 s). A window is history + horizon = 60 states, 59 actions
@@ -44,6 +51,19 @@ min_rel_improvement = 0.01
 # position and rotation errors at 0.5 s (kept checkpoints) are each within this share of the
 # long run's. If so, `short` is the Step 1.7 budget.
 plateau_tolerance = 0.05
+
+[check_2s]
+# Step 1.6 Done-when: "model P trains without diverging on rollouts of 2 seconds". Read as 2 s =
+# 200 model steps at 100 Hz, not the 50-step training horizon. Evidence 1: a short run with the
+# same recipe but 200-step training rollouts, whose losses must stay finite and fall
+# (python -m models.train --model P --budget check_2s). Evidence 2: 200-step validation rollouts
+# of the P trained at the short budget, with finite errors (models/figs.py step16).
+# These keys replace [train]'s for this run only. Batch 256: a 200-step rollout holds 4 times
+# the activations of a 50-step one.
+updates = 300
+horizon = 200
+batch = 256
+eval_every = 50
 
 [val]
 windows_per_flight = 4   # 500 validation flights x 4 = 2,000 fixed rollouts of `horizon` steps

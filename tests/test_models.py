@@ -1,4 +1,4 @@
-"""Tests for models/nets.py and models/train.py (PLAN.md Step 1.5), written before the model.
+"""Tests for models/nets.py and models/train.py (PLAN.md Steps 1.5 and 1.6), written before the models.
 
 Done-when (PLAN.md): validation error stops falling and the training curve is saved.
 That is checked by `make train` with the pass rule in configs/train.toml [pass]
@@ -6,6 +6,7 @@ That is checked by `make train` with the pass rule in configs/train.toml [pass]
 These tests check the pieces on tiny random data, on the CPU.
 """
 import math
+import pathlib
 
 import torch
 
@@ -64,6 +65,10 @@ def test_normaliser_uses_only_the_first_n_train_flights():
         ref = ref.flatten(0, 1)
         assert torch.allclose(norm[key + "_mean"], ref.mean(0), atol=1e-6), key
         assert torch.allclose(norm[key + "_std"], ref.std(0)), key
+    clean = nets.fit_normaliser(states, actions, used)      # P's residual scale (1b) too
+    for key in nets.RES_KEYS:
+        assert norm[key].shape == (6,) and torch.isfinite(norm[key]).all(), key
+        assert torch.equal(norm[key], clean[key]), key
 
 
 def test_rollout_never_reads_true_states_after_the_history():
@@ -172,3 +177,104 @@ def test_finished_runs_are_skipped(tmp_path):
     assert not train.finished(tmp_path)
     nets.save(model_u(), tmp_path / "model.pt", info={"best_update": 200, "finished": True})
     assert train.finished(tmp_path)
+
+
+# ---- Step 1.6: model P (nominal physics + learned residual accelerations) ----
+
+def hand_norm():
+    """A plain normaliser for P tests: unit scales, hover thrust as the action mean, residual scale 1."""
+    full = lambda n, v: torch.full((n,), float(v))
+    return {"x_mean": full(18, 0), "x_std": full(18, 1), "u_mean": full(4, 3.2), "u_std": full(4, 1),
+            "dx_mean": full(18, 0), "dx_std": full(18, 1), "res_mean": full(6, 0), "res_std": full(6, 1)}
+
+
+def model_p(seed=0, substeps=1):
+    torch.manual_seed(seed)
+    return nets.ModelP(hand_norm(), CFG["model"]["hidden"], H, substeps)
+
+
+def set_residual(m, r):
+    """Make P's residual the constant r (6,): head weights 0, bias r (res_mean 0, res_std 1)."""
+    with torch.no_grad():
+        m.head.weight.zero_()
+        m.head.bias.copy_(torch.tensor(r, dtype=torch.float32))
+
+
+def flying_window(B=3, K=K, seed=0):
+    """B windows: H equal past states (moving, tilted, turning), then K placeholder states; thrust near hover."""
+    g = torch.Generator().manual_seed(seed)
+    x = torch.zeros(B, 18)
+    x[:, 0:3] = torch.randn(B, 3, generator=g)
+    x[:, 3:6] = 0.5 * torch.randn(B, 3, generator=g)
+    x[:, 15:18] = 0.5 * torch.randn(B, 3, generator=g)
+    x = quad.with_rotation(x, torch.linalg.matrix_exp(quad.hat(0.3 * torch.randn(B, 3, generator=g))))
+    states = x[:, None].repeat(1, H + K, 1)
+    actions = 3.2 + 0.3 * torch.randn(B, H + K - 1, 4, generator=g)
+    return states, actions
+
+
+def test_model_p_is_about_the_size_of_u():
+    n = sum(p.numel() for p in model_p().parameters())
+    assert n == 35_142 and n < 50_000            # the count in nets.py equation (6)
+
+
+def test_p_with_zero_residual_is_the_nominal_rk4_step():
+    states, actions = flying_window()
+    xs, us = states[:, :H], actions[:, :H]
+    p = quad.load_params(len(xs))                # the nominal configs/quad.toml
+    m = model_p()
+    set_residual(m, [0.0] * 6)
+    with torch.no_grad():
+        assert torch.allclose(m.step(xs, us), quad.orthonormalise(quad.rk4(xs[:, -1], us[:, -1], p, 0.01)), atol=1e-6)
+        m5 = model_p(substeps=5)
+        set_residual(m5, [0.0] * 6)
+        assert torch.allclose(m5.step(xs, us), quad.step(xs[:, -1], us[:, -1], p), atol=1e-6)
+
+
+def test_residual_adds_accelerations_to_v_and_w():
+    states, actions = flying_window()
+    xs, us = states[:, :H], actions[:, :H]
+    m0, m = model_p(), model_p()
+    set_residual(m0, [0.0] * 6)
+    set_residual(m, [1.0, 0.0, 0.0, 0.0, 0.0, 2.0])      # a_r = 1 m/s^2 along inertial x, alpha_r = 2 rad/s^2 about body z
+    with torch.no_grad():
+        d = m.step(xs, us) - m0.step(xs, us)
+    dt = 0.01
+    assert torch.allclose(d[:, 3:6], torch.tensor([dt, 0, 0]).expand(3, 3), atol=3e-5)      # dv = a_r dt (drag couples 1e-5)
+    assert torch.allclose(d[:, 0:3], torch.tensor([dt**2 / 2, 0, 0]).expand(3, 3), atol=1e-6)
+    assert torch.allclose(d[:, 15:18], torch.tensor([0, 0, 2 * dt]).expand(3, 3), atol=3e-4)  # dw = alpha_r dt (gyroscopic coupling)
+
+
+def test_p_keeps_r_orthonormal_over_200_steps():
+    m = model_p()
+    with torch.no_grad():
+        m.head.bias[3:] = torch.tensor([10.0, -8.0, 12.0])    # spin up to about 35 rad/s by 2 s
+    states, actions = flying_window(K=200)
+    I = torch.eye(3)
+    orth = lambda x: (nets.rotations(x).transpose(-1, -2) @ nets.rotations(x) - I).abs().amax().item()
+    with torch.no_grad():
+        pred = nets.rollout(m, states, actions, 200)
+        assert torch.isfinite(pred).all()
+        assert orth(pred) < 1e-5
+        drifted = states.clone()
+        drifted[:, H - 1, 6:15] *= 1.001                      # x_t's R off a rotation by about 2e-3
+        assert orth(drifted[:, H - 1]) > 1e-3
+        assert orth(nets.rollout(m, drifted, actions, 2)[:, 1]) < 1e-5
+
+
+def test_p_checkpoint_round_trip(tmp_path):
+    m = model_p(substeps=5)
+    nets.save(m, tmp_path / "p.pt", info={"seed": 1})
+    m2, info = nets.load(tmp_path / "p.pt")
+    states, actions = flying_window()
+    assert m2.kind == "P" and m2.substeps == 5 and info == {"seed": 1}
+    with torch.no_grad():
+        assert torch.equal(m.step(states[:, :H], actions[:, :H]), m2.step(states[:, :H], actions[:, :H]))
+
+
+def test_models_never_read_the_true_flight_parameters():
+    """PLAN.md rule for Step 1.6: models/ uses only the nominal configs/quad.toml, never the
+    per-flight mass, inertia and thrust_coeff stored in data/flights.pt (keys params, param_names)."""
+    for path in pathlib.Path(nets.__file__).parent.glob("*.py"):
+        text = path.read_text()
+        assert '"params"' not in text and "'params'" not in text and "param_names" not in text, path.name

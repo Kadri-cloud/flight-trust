@@ -50,8 +50,34 @@ the four motor thrusts in N (after the clamp).
     precision near 0: in float32 a 1e-3 rad error comes out about 6% wrong.
     Metric only: model U's 9 numbers need not form a rotation, so R_pred is first replaced by
     the nearest rotation (the polar factor): R_pred = U S V^T -> U diag(1, 1, det(U V^T)) V^T.
-    The model itself is never projected.
+    U itself is never projected. (Model P projects R inside its own step, equation 6.)
+
+(6) Model P, one step (PLAN.md Step 1.6). The rigid-body equations of sim/quad.py, with the
+    NOMINAL parameters of configs/quad.toml (sim.quad.load_params), do most of the work. P never
+    sees the per-flight parameters stored in data/flights.pt. A network adds only what the
+    nominal equations miss, as two accelerations:
+        r = mu_r + sigma_r * (W_o g_t + b_o) = (a_r, alpha_r)            (6 numbers)
+    a_r (m/s^2, inertial frame) is added to dv/dt and alpha_r (rad/s^2, body frame) to dw/dt:
+        f(x) = quad.deriv(x, u_t, nominal) + (0, a_r, 0, alpha_r)
+    g_t is the same GRU over the same normalised 10-step history as U (equation 2), so P reads
+    exactly what U reads. u_t and r are held over the 10 ms step. The step integrates f with
+    `substeps` classical RK4 steps of h = 10 ms / substeps, each followed by sim.quad's
+    projection of R (one Bjorck step, R <- R (3 I - R^T R) / 2):
+        k1 = f(x), k2 = f(x + h/2 k1), k3 = f(x + h/2 k2), k4 = f(x + h k3)
+        x <- orthonormalise(x + h/6 (k1 + 2 k2 + 2 k3 + k4))
+    With r = 0 and substeps = 1 this is exactly quad.orthonormalise(quad.rk4(x, u, nominal, 0.01)),
+    the model MPPI uses, at a 10 ms step. With substeps = 5 it is exactly quad.step, the
+    simulator's own 5 x 2 ms. configs/train.toml [model] sets substeps (and says why).
+    Parameters: GRU 3 h (22 + h + 2) + head 6 h + 6. With h = 96: 34,560 + 582 = 35,142.
+
+(1b) Residual scale, for P's head: the one-step miss of the nominal equations on the same
+    training flights, as an acceleration. For every 10th step t of each flight,
+        e_t = (x_(t+1) - nominal_step(x_t, u_t)) / 0.01 s,   r_t = (e_t[3:6], e_t[15:18])
+    and mu_r, sigma_r are the mean and std of r_t per number. So the head's output counts in
+    units of the typical miss. Every 10th step keeps the cost down (400,000 steps for 4,000 flights).
 """
+import dataclasses
+
 import torch
 from torch import nn
 
@@ -59,18 +85,50 @@ from sim import quad
 
 
 NORM_KEYS = ("x_mean", "x_std", "u_mean", "u_std", "dx_mean", "dx_std")
+RES_KEYS = ("res_mean", "res_std")
+DT = quad.DT * quad.SUBSTEPS      # 10 ms, one model step
 
 
-def fit_normaliser(states, actions, flights):
-    """Equation (1) over the given flights only. Returns a dict of tensors
-    x_mean, x_std (18), u_mean, u_std (4), dx_mean, dx_std (18)."""
+def physics_step(x, u, p, res=None, substeps=1):
+    """Equation (6): the state after one 10 ms step of quad.deriv with parameters p, plus the
+    residual accelerations res (B, 6) if given, in `substeps` RK4 steps each followed by the R projection."""
+    if res is None:
+        f = lambda x: quad.deriv(x, u, p)
+    else:
+        z = res.new_zeros(len(res), 3)
+        extra = torch.cat([z, res[:, :3], res.new_zeros(len(res), 9), res[:, 3:]], 1)   # into dv/dt and dw/dt
+        f = lambda x: quad.deriv(x, u, p) + extra
+    h = DT / substeps
+    for _ in range(substeps):
+        k1 = f(x)
+        k2 = f(x + h / 2 * k1)
+        k3 = f(x + h / 2 * k2)
+        k4 = f(x + h * k3)
+        x = quad.orthonormalise(x + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4))
+    return x
+
+
+def fit_normaliser(states, actions, flights, substeps=1):
+    """Equations (1) and (1b) over the given flights only. Returns a dict of tensors
+    x_mean, x_std (18), u_mean, u_std (4), dx_mean, dx_std (18), res_mean, res_std (6)."""
     S, A = states[flights], actions[flights]
     norm = {}
     for key, z in (("x", S), ("u", A), ("dx", S[:, 1:] - S[:, :-1])):
         z = z.flatten(0, 1).double()          # float64 sums over millions of steps
         norm[key + "_mean"] = z.mean(0).float()
         norm[key + "_std"] = z.std(0).clamp(min=1e-6).float()
+    t = torch.arange(0, S.shape[1] - 1, 10)   # (1b) every 10th step
+    x, u, x1 = (z.flatten(0, 1).double() for z in (S[:, t], A[:, t], S[:, t + 1]))
+    e = (x1 - physics_step(x, u, quad.load_params(1, dtype=torch.float64), substeps=substeps)) / DT
+    r = torch.cat([e[:, 3:6], e[:, 15:18]], 1)
+    norm["res_mean"], norm["res_std"] = r.mean(0).float(), r.std(0).clamp(min=1e-6).float()
     return norm
+
+
+def encode(model, xs, us):
+    """Equation (2)'s GRU over the normalised history: the last hidden state g_t (B, hidden)."""
+    s = torch.cat([(xs - model.x_mean) / model.x_std, (us - model.u_mean) / model.u_std], -1)
+    return model.gru(s)[0][:, -1]
 
 
 class ModelU(nn.Module):
@@ -88,12 +146,35 @@ class ModelU(nn.Module):
 
     def step(self, xs, us):
         """xs (B, history, 18) and us (B, history, 4), oldest first -> x_next (B, 18)."""
-        s = torch.cat([(xs - self.x_mean) / self.x_std, (us - self.u_mean) / self.u_std], -1)
-        g = self.gru(s)[0][:, -1]
-        return xs[:, -1] + self.dx_mean + self.dx_std * self.head(g)
+        return xs[:, -1] + self.dx_mean + self.dx_std * self.head(encode(self, xs, us))
 
 
-MODELS = {"U": ModelU}
+class ModelP(nn.Module):
+    """Equation (6). Same inputs and GRU as ModelU; a 6-number head for the residual accelerations."""
+
+    kind = "P"
+
+    def __init__(self, norm, hidden, history=10, substeps=1):
+        super().__init__()
+        self.hidden, self.history, self.substeps = hidden, history, substeps
+        self.extra = {"substeps": substeps}
+        for key in NORM_KEYS + RES_KEYS:
+            self.register_buffer(key, norm[key].detach().clone().float())
+        nominal = quad.load_params(1)            # configs/quad.toml, kept with the checkpoint
+        self.fields = [f.name for f in dataclasses.fields(quad.Params)]
+        for name in self.fields:
+            self.register_buffer("nominal_" + name, getattr(nominal, name))
+        self.gru = nn.GRU(18 + 4, hidden, batch_first=True)
+        self.head = nn.Linear(hidden, 6)
+
+    def step(self, xs, us):
+        """xs (B, history, 18) and us (B, history, 4), oldest first -> x_next (B, 18)."""
+        r = self.res_mean + self.res_std * self.head(encode(self, xs, us))
+        p = quad.Params(**{name: getattr(self, "nominal_" + name) for name in self.fields})
+        return physics_step(xs[:, -1], us[:, -1], p, r, self.substeps)
+
+
+MODELS = {"U": ModelU, "P": ModelP}
 
 
 def rollout(model, states, actions, steps):
@@ -140,13 +221,14 @@ def rotations(x):
 def save(model, path, info=None):
     """Checkpoint: kind, constructor settings, state dict (with the normaliser) and info."""
     torch.save({"kind": model.kind, "hidden": model.hidden, "history": model.history,
-                "state_dict": model.state_dict(), "info": info or {}}, path)
+                "extra": getattr(model, "extra", {}), "state_dict": model.state_dict(), "info": info or {}}, path)
 
 
 def load(path, device="cpu"):
     """Rebuild the model a checkpoint holds. Returns (model, info)."""
     ckpt = torch.load(path, map_location=device, weights_only=True)
     sd = ckpt["state_dict"]
-    model = MODELS[ckpt["kind"]]({k: sd[k] for k in NORM_KEYS}, ckpt["hidden"], ckpt["history"])
+    norm = {k: sd[k] for k in NORM_KEYS + RES_KEYS if k in sd}
+    model = MODELS[ckpt["kind"]](norm, ckpt["hidden"], ckpt["history"], **ckpt.get("extra", {}))
     model.load_state_dict(sd)
     return model.to(device), ckpt["info"]

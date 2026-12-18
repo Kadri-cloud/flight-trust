@@ -52,9 +52,9 @@ def load_config(path=CONFIG):
         return tomllib.load(fh)
 
 
-def normaliser_for(data, n):
-    """Equation (1) of nets on the first n train flights of data (data/flights.pt's dict)."""
-    return nets.fit_normaliser(data["states"], data["actions"], data["split"]["train"][:n])
+def normaliser_for(data, n, substeps=1):
+    """Equations (1) and (1b) of nets on the first n train flights of data (data/flights.pt's dict)."""
+    return nets.fit_normaliser(data["states"], data["actions"], data["split"]["train"][:n], substeps)
 
 
 def lr_at(k, n, lr0, lr1):
@@ -103,15 +103,22 @@ def evaluate(model, S, A, chunk=500):
 def run(kind, seed, n_flights, budget="short", cfg=None, device=None):
     cfg = cfg or load_config()
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    m, t, ps, N = cfg["model"], cfg["train"], cfg["pass"], cfg["budget"][budget]
-    out = pathlib.Path("runs") / f"{kind}_n{n_flights}_s{seed}_u{N}"
+    m, t, ps = cfg["model"], cfg["train"], cfg["pass"]
+    if budget in cfg["budget"]:
+        N = cfg["budget"][budget]
+    else:                                   # a section such as [check_2s], whose keys replace [train]'s
+        over = dict(cfg[budget])
+        N = over.pop("updates")
+        t = {**t, **over}
+    tag = "" if t["horizon"] == cfg["train"]["horizon"] else f"_h{t['horizon']}"
+    out = pathlib.Path("runs") / f"{kind}_n{n_flights}_s{seed}_u{N}{tag}"
     if finished(out):
         print(f"skip {out}: already finished")
         return nets.load(out / "model.pt")[1]
     out.mkdir(parents=True, exist_ok=True)
 
     data = torch.load(data_config()["data"]["out"], weights_only=False)
-    norm = normaliser_for(data, n_flights)
+    norm = normaliser_for(data, n_flights, m["substeps"])
     L = m["history"] + t["horizon"]
     T = data["states"].shape[1]
     train_ids, val_ids = data["split"]["train"][:n_flights], data["split"]["val"]
@@ -123,13 +130,15 @@ def run(kind, seed, n_flights, budget="short", cfg=None, device=None):
     del data
 
     torch.manual_seed(seed)
-    model = nets.MODELS[kind](norm, m["hidden"], m["history"]).to(device)
+    extra = {"substeps": m["substeps"]} if kind == "P" else {}
+    model = nets.MODELS[kind](norm, m["hidden"], m["history"], **extra).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     opt = torch.optim.Adam(model.parameters(), lr=t["lr"])
     gen = torch.Generator(device).manual_seed(seed)
-    info = {"model": kind, "seed": seed, "flights": n_flights, "params": n_params, "device": device,
-            "budget": N, "batch": t["batch"]}
-    print(f"{kind}: {n_params:,} parameters, {n_flights} train flights, seed {seed}, {N} updates, {device}")
+    info = {"model": kind, "seed": seed, "flights": n_flights, "parameters": n_params, "device": device,
+            "budget": N, "batch": t["batch"], "horizon": t["horizon"], **extra}
+    print(f"{kind}: {n_params:,} parameters, {n_flights} train flights, seed {seed}, {N} updates, "
+          f"{t['horizon']}-step rollouts, batch {t['batch']}, {device}")
 
     fields = ["updates", "wall_s", "lr", "train_loss", "val_loss", "val_pos_m", "val_angle_deg", "best"]
     ups, vals, best_state, reason = [], [], None, "budget"
@@ -194,6 +203,6 @@ if __name__ == "__main__":
     ap.add_argument("--model", choices=sorted(nets.MODELS), required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--flights", type=int, default=4000)
-    ap.add_argument("--budget", choices=sorted(load_config()["budget"]), default="short")
+    ap.add_argument("--budget", choices=sorted(load_config()["budget"]) + ["check_2s"], default="short")
     a = ap.parse_args()
     run(a.model, a.seed, a.flights, a.budget)
