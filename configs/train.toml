@@ -5,6 +5,8 @@
 # validation loss still falling about 0.9% per epoch, so v1 did not pass the Done-when.
 # v2 outcome (18 Dec 2026): both v2 runs FAILED their own pass rule (final-fifth gain 1.36% at 12,000 and
 # 1.33% at 3,000 updates, limit 1%), and the plateau check failed (short run 9% / 18% worse). Step 1.5 is not passed.
+# P (same rule): passed at 3,000 updates (0.49%) but failed at 12,000 (1.38%), ending 37% lower in
+# validation loss, so a pass under this cosine schedule is not evidence of a plateau. U 12,000: 1.36%.
 
 [model]
 history = 10        # past states and actions each prediction reads: 10 steps = 0.1 s
