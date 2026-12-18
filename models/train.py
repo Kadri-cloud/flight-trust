@@ -73,10 +73,27 @@ def pass_rule(updates, val_losses, n, final_share, min_rel):
     return gain < min_rel, gain
 
 
-def finished(out):
-    """True when the run folder `out` holds a model.pt marked finished."""
+def recipe_for(kind, n_flights, seed, updates, t, m):
+    """Everything that makes a run what it is; stored with the run and compared before reuse."""
+    return {"kind": kind, "flights": n_flights, "seed": seed, "budget": updates, "batch": t["batch"],
+            "horizon": t["horizon"], "lr": t["lr"], "lr_final": t["lr_final"], "grad_clip": t["grad_clip"],
+            "eval_every": t["eval_every"], "hidden": m["hidden"], "history": m["history"],
+            "substeps": m["substeps"] if kind == "P" else None}
+
+
+def finished(out, recipe=None):
+    """True when the run folder `out` holds a model.pt marked finished. With a recipe, a finished
+    run stored with another recipe (or none) raises instead of being reused or overwritten."""
     path = pathlib.Path(out) / "model.pt"
-    return path.exists() and nets.load(path)[1].get("finished", False)
+    if not path.exists():
+        return False
+    info = nets.load(path)[1]
+    if not info.get("finished", False):
+        return False
+    if recipe is not None and info.get("recipe") != recipe:
+        raise RuntimeError(f"{out} holds a finished run with another recipe:\n  stored {info.get('recipe')}\n"
+                           f"  asked  {recipe}\nDelete or move that folder to train this run.")
+    return True
 
 
 def windows(states, actions, flights, starts, length):
@@ -100,20 +117,30 @@ def evaluate(model, S, A, chunk=500):
     return loss, pos, math.degrees(ang)
 
 
-def run(kind, seed, n_flights, budget="short", cfg=None, device=None):
+def settings(cfg, budget):
+    """(updates N, train settings t) for a budget: a key of [budget], or a section such as
+    [check_2s] whose `updates` is N and whose other keys replace [train]'s."""
+    if budget in cfg["budget"]:
+        return cfg["budget"][budget], cfg["train"]
+    over = dict(cfg[budget])
+    return over.pop("updates"), {**cfg["train"], **over}
+
+
+def run_dir(kind, seed, n_flights, budget, cfg, root="runs"):
+    N, t = settings(cfg, budget)
+    tag = "" if t["horizon"] == cfg["train"]["horizon"] else f"_h{t['horizon']}"
+    return pathlib.Path(root) / f"{kind}_n{n_flights}_s{seed}_u{N}{tag}"
+
+
+def run(kind, seed, n_flights, budget="short", cfg=None, device=None, root="runs"):
     cfg = cfg or load_config()
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    m, t, ps = cfg["model"], cfg["train"], cfg["pass"]
-    if budget in cfg["budget"]:
-        N = cfg["budget"][budget]
-    else:                                   # a section such as [check_2s], whose keys replace [train]'s
-        over = dict(cfg[budget])
-        N = over.pop("updates")
-        t = {**t, **over}
-    tag = "" if t["horizon"] == cfg["train"]["horizon"] else f"_h{t['horizon']}"
-    out = pathlib.Path("runs") / f"{kind}_n{n_flights}_s{seed}_u{N}{tag}"
-    if finished(out):
-        print(f"skip {out}: already finished")
+    m, ps = cfg["model"], cfg["pass"]
+    N, t = settings(cfg, budget)
+    out = run_dir(kind, seed, n_flights, budget, cfg, root)
+    recipe = recipe_for(kind, n_flights, seed, N, t, m)
+    if finished(out, recipe):
+        print(f"skip {out}: already finished with the same recipe")
         return nets.load(out / "model.pt")[1]
     out.mkdir(parents=True, exist_ok=True)
 
@@ -136,7 +163,7 @@ def run(kind, seed, n_flights, budget="short", cfg=None, device=None):
     opt = torch.optim.Adam(model.parameters(), lr=t["lr"])
     gen = torch.Generator(device).manual_seed(seed)
     info = {"model": kind, "seed": seed, "flights": n_flights, "parameters": n_params, "device": device,
-            "budget": N, "batch": t["batch"], "horizon": t["horizon"], **extra}
+            "budget": N, "batch": t["batch"], "horizon": t["horizon"], **extra, "recipe": recipe}
     print(f"{kind}: {n_params:,} parameters, {n_flights} train flights, seed {seed}, {N} updates, "
           f"{t['horizon']}-step rollouts, batch {t['batch']}, {device}")
 

@@ -8,6 +8,7 @@ These tests check the pieces on tiny random data, on the CPU.
 import math
 import pathlib
 
+import pytest
 import torch
 
 from models import nets, train
@@ -278,3 +279,23 @@ def test_models_never_read_the_true_flight_parameters():
     for path in pathlib.Path(nets.__file__).parent.glob("*.py"):
         text = path.read_text()
         assert '"params"' not in text and "'params'" not in text and "param_names" not in text, path.name
+
+
+# ---- Step 1.7: a finished run is reused only with the same recipe ----
+
+def test_run_recipe_holds_what_makes_a_run():
+    recipe = train.recipe_for("P", 300, 2, 3000, CFG["train"], CFG["model"])
+    assert {"kind", "flights", "seed", "budget", "batch", "horizon", "lr", "lr_final", "substeps"} <= set(recipe)
+    assert recipe["kind"] == "P" and recipe["flights"] == 300 and recipe["seed"] == 2 and recipe["budget"] == 3000
+    assert train.recipe_for("U", 300, 2, 3000, CFG["train"], CFG["model"])["substeps"] is None   # U has no integrator
+
+
+def test_finished_run_with_another_recipe_is_refused(tmp_path):
+    recipe = train.recipe_for("P", 4000, 0, 3000, CFG["train"], CFG["model"])
+    nets.save(model_u(), tmp_path / "model.pt", info={"finished": True, "recipe": recipe})
+    assert train.finished(tmp_path, recipe)
+    with pytest.raises(RuntimeError, match="another recipe"):
+        train.finished(tmp_path, {**recipe, "batch": 2048})
+    nets.save(model_u(), tmp_path / "model.pt", info={"finished": True})      # saved before recipes were stored
+    with pytest.raises(RuntimeError, match="another recipe"):
+        train.finished(tmp_path, recipe)
