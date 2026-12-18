@@ -1,12 +1,16 @@
 """Figures for the learned models (PLAN.md Steps 1.5 and 1.6), drawn from saved runs.
 
-    python -m models.figs step15
+    python -m models.figs step15      (or step16)
 
 step15 needs runs/U_n4000_s0_u12000 and runs/U_n4000_s0_u3000 (make train: model U, seed 0,
 the long and the short budget of configs/train.toml) and draws:
   figs/step15_training_curve.png  loss against updates, and the validation errors at 0.5 s;
   figs/step15_rollout.png         free 2 s rollouts against the truth.
 It then prints the plateau check of configs/train.toml [pass].
+step16 needs runs/U_n4000_s0_u3000, runs/P_n4000_s0_u3000 and the 2 s check
+runs/P_n4000_s0_u300_h200 (make train) and draws the same two figures for U and P at the
+short budget, with a fourth panel for the 2 s check run, and the nominal equations alone
+(no learning; P's integrator, residual 0) in the rollouts.
 Rule for the rollout figure, fixed before looking: the first two validation flights,
 history 2.91 .. 3.00 s, rollout 3.01 .. 5.00 s (200 steps), actions from the data.
 It also prints errors at 0.5, 1 and 2 s on all 500 validation flights from the same start,
@@ -26,6 +30,7 @@ import matplotlib.pyplot as plt
 import torch
 
 from models import nets, train
+from sim import quad
 from sim.data import load_config as data_config
 
 FIGS, RUNS = pathlib.Path("figs"), pathlib.Path("runs")
@@ -42,8 +47,20 @@ def read_curve(path):
 COLOURS = ("C0", "C3", "C2", "C1")
 
 
-def training_curve(runs, out):
-    fig, ax = plt.subplots(1, 3, figsize=(15, 4.5))
+def training_curve(runs, out, check=None):
+    fig, ax = plt.subplots(1, 4 if check else 3, figsize=(20 if check else 15, 4.5))
+    if check:                       # the 2 s check run: 200-step training rollouts
+        c = read_curve(check / "curve.csv")
+        _, info = nets.load(check / "model.pt")
+        up = [r["updates"] for r in c]
+        ax[3].plot(up, [r["train_loss"] for r in c], "--", color="C3", lw=1, label="train (mean since last check)")
+        ax[3].plot(up, [r["val_loss"] for r in c], "o-", color="C3", label="validation (200-step windows)")
+        last = c[-1]
+        ax[3].set(yscale="log", xlabel=f"updates (batch {info['batch']})", ylabel="loss (eq. 4, sum over 200 steps)",
+                  title=f"P, 2 s check: {info['horizon']}-step training rollouts")
+        ax[3].plot([], [], " ", label=f"all losses finite: {all(math.isfinite(r['val_loss']) and math.isfinite(r['train_loss']) for r in c)}; "
+                   f"at 2 s: {100 * last['val_pos_m']:.1f} cm, {last['val_angle_deg']:.2f} deg")
+        ax[3].legend(fontsize=7)
     for (name, run), colour in zip(runs.items(), COLOURS):
         c = read_curve(run / "curve.csv")
         _, info = nets.load(run / "model.pt")
@@ -63,7 +80,7 @@ def training_curve(runs, out):
     ax[1].set(xlabel="updates", ylabel="cm", title="Validation position error at 0.5 s (mean)")
     ax[2].set(xlabel="updates", ylabel="deg", title="Validation rotation error at 0.5 s (mean)")
     ax[0].legend(fontsize=7)
-    for a in ax[1:]:
+    for a in ax[1:3]:
         a.set_ylim(bottom=0)
         a.legend(fontsize=8)
     fig.tight_layout()
@@ -71,11 +88,23 @@ def training_curve(runs, out):
     print(f"wrote {out}")
 
 
+class Nominal:
+    """The nominal equations alone, no learning: P's integrator with residual 0 (models/nets.py equation 6)."""
+
+    def __init__(self, device, history):
+        self.p, self.history = quad.load_params(1, device=device), history
+
+    def step(self, xs, us):
+        return nets.physics_step(xs[:, -1], us[:, -1], self.p, substeps=CFG["model"]["substeps"])
+
+
 @torch.no_grad()
-def rollouts(runs, out, device):
+def rollouts(runs, out, device, nominal=False):
     d = torch.load(data_config()["data"]["out"], weights_only=False)
     val = d["split"]["val"]
     models = {name: nets.load(run / "model.pt", device)[0].eval() for name, run in runs.items()}
+    if nominal:
+        models["nominal"] = Nominal(device, next(iter(models.values())).history)
     H = next(iter(models.values())).history
     S = d["states"][val, T0 - H + 1:T0 + STEPS + 1].to(device)        # history + 200 true states
     A = d["actions"][val, T0 - H + 1:T0 + STEPS].to(device)
@@ -147,10 +176,13 @@ if __name__ == "__main__":
     which = sys.argv[1]
     device = "cuda" if torch.cuda.is_available() else "cpu"
     FIGS.mkdir(exist_ok=True)
-    b = CFG["budget"]
+    b, c = CFG["budget"], CFG["check_2s"]
     runs = {"step15": {f"U {b['long']}": RUNS / f"U_n4000_s0_u{b['long']}",
-                       f"U {b['short']}": RUNS / f"U_n4000_s0_u{b['short']}"}}[which]
-    training_curve(runs, FIGS / f"{which}_training_curve.png")
-    rollouts(runs, FIGS / f"{which}_rollout.png", device)
+                       f"U {b['short']}": RUNS / f"U_n4000_s0_u{b['short']}"},
+            "step16": {f"U {b['short']}": RUNS / f"U_n4000_s0_u{b['short']}",
+                       f"P {b['short']}": RUNS / f"P_n4000_s0_u{b['short']}"}}[which]
+    check = RUNS / f"P_n4000_s0_u{c['updates']}_h{c['horizon']}" if which == "step16" else None
+    training_curve(runs, FIGS / f"{which}_training_curve.png", check)
+    rollouts(runs, FIGS / f"{which}_rollout.png", device, nominal=which == "step16")
     if which == "step15":
         plateau_check(*runs.values())

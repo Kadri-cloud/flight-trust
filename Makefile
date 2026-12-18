@@ -1,7 +1,7 @@
 # One target per job. Uses the project venv if it exists, else whatever `python` is on PATH.
 PY := $(firstword $(wildcard .venv/Scripts/python.exe .venv/bin/python) python)
 
-.PHONY: test data train train-U-long train-U-short figs demo track
+.PHONY: test data train train-U-long train-U-short train-P-short train-P-check_2s figs demo track
 
 test:
 	$(PY) -m pytest -q
@@ -16,11 +16,14 @@ data:
 # configs/train.toml, into runs/U_n4000_s0_u<updates>/ (finished runs are skipped), then draw
 # figs/step15_training_curve.png and figs/step15_rollout.png and print the plateau check.
 # One training process at a time: two side by side were no faster on the 6 GB laptop GPU.
-train: train-U-long train-U-short
+# Step 1.6: then model P at the short budget, and P's 2 s check (200-step training rollouts,
+# configs/train.toml [check_2s]); then figs/step16_training_curve.png and figs/step16_rollout.png.
+train: train-U-long train-U-short train-P-short train-P-check_2s
 	$(PY) -m models.figs step15
+	$(PY) -m models.figs step16
 
-train-U-long train-U-short:
-	$(PY) -m models.train --model U --seed 0 --flights 4000 --budget $(subst train-U-,,$@)
+train-U-long train-U-short train-P-short train-P-check_2s:
+	$(PY) -m models.train --model $(word 2,$(subst -, ,$@)) --seed 0 --flights 4000 --budget $(word 3,$(subst -, ,$@))
 
 # Filled in by Steps 1.7-1.8.
 figs:
