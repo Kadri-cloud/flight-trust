@@ -69,7 +69,7 @@ def training_curve(runs, out, check=None):
         ax[0].plot(up, [r["val_loss"] for r in c], "-", color=colour, label=f"{name}: validation")
         ax[1].plot(up, [100 * r["val_pos_m"] for r in c], color=colour, label=name)
         ax[2].plot(up, [r["val_angle_deg"] for r in c], color=colour, label=name)
-        for a in ax:
+        for a in ax[:3]:
             a.axvline(info["best_update"], color=colour, ls=":", lw=1)
             a.axvspan((1 - CFG["pass"]["final_share"]) * info["budget"], info["budget"], color=colour, alpha=0.06)
         verdict = "pass" if info["passed"] else "FAIL"
