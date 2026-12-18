@@ -41,8 +41,12 @@ eval_every = 200    # updates between validation checks (one row of curve.csv ea
 # data size in Step 1.7, so a U-versus-P gap is not a gap in training time.
 long = 12000
 short = 3000
-# EVIDENCE BUDGET, not a sweep choice: one U run (seed 0, 4,000 flights) for the plateau question.
-# The plateau check compares it with U long at 0.5 s, using the 5% tolerance in [pass].
+# EVIDENCE BUDGET, not a sweep choice: one U run and one P run (seed 0, 4,000 flights) for the plateau question.
+# The plateau check compares each with its own long run at 0.5 s, using the 5% tolerance in [pass].
+# Result (seed 0, 4,000 flights, validation, 0.5 s): neither model is at a plateau by 12,000 updates.
+#   U: val loss 1.975 -> 0.654, so 12,000 is +93% worse on position and +96% worse on rotation (93.5 min).
+#   P: val loss 1.624 -> 0.522, so 12,000 is +212% worse on position and +96% worse on rotation (437.7 min).
+#   Both 48,000 runs still fail the final-fifth rule (U 4.62%, P 3.12%).
 xlong = 48000
 
 [pass]
