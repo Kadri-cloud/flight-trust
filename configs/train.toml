@@ -41,6 +41,9 @@ eval_every = 200    # updates between validation checks (one row of curve.csv ea
 # data size in Step 1.7, so a U-versus-P gap is not a gap in training time.
 long = 12000
 short = 3000
+# EVIDENCE BUDGET, not a sweep choice: one U run (seed 0, 4,000 flights) for the plateau question.
+# The plateau check compares it with U long at 0.5 s, using the 5% tolerance in [pass].
+xlong = 48000
 
 [pass]
 # "Validation error stops falling" (PLAN.md Step 1.5 Done-when), fixed before the v2 runs:
