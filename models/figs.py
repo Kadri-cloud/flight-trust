@@ -30,7 +30,6 @@ import matplotlib.pyplot as plt
 import torch
 
 from models import nets, train
-from sim import quad
 from sim.data import load_config as data_config
 
 FIGS, RUNS = pathlib.Path("figs"), pathlib.Path("runs")
@@ -88,23 +87,13 @@ def training_curve(runs, out, check=None):
     print(f"wrote {out}")
 
 
-class Nominal:
-    """The nominal equations alone, no learning: P's integrator with residual 0 (models/nets.py equation 6)."""
-
-    def __init__(self, device, history):
-        self.p, self.history = quad.load_params(1, device=device), history
-
-    def step(self, xs, us):
-        return nets.physics_step(xs[:, -1], us[:, -1], self.p, substeps=CFG["model"]["substeps"])
-
-
 @torch.no_grad()
 def rollouts(runs, out, device, nominal=False):
     d = torch.load(data_config()["data"]["out"], weights_only=False)
     val = d["split"]["val"]
     models = {name: nets.load(run / "model.pt", device)[0].eval() for name, run in runs.items()}
     if nominal:
-        models["nominal"] = Nominal(device, next(iter(models.values())).history)
+        models["nominal"] = nets.Nominal(next(iter(models.values())).history, CFG["model"]["substeps"], device)
     H = next(iter(models.values())).history
     S = d["states"][val, T0 - H + 1:T0 + STEPS + 1].to(device)        # history + 200 true states
     A = d["actions"][val, T0 - H + 1:T0 + STEPS].to(device)

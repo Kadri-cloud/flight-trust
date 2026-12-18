@@ -174,6 +174,21 @@ class ModelP(nn.Module):
         return physics_step(xs[:, -1], us[:, -1], p, r, self.substeps)
 
 
+class Nominal:
+    """The nominal equations alone, no learning: equation (6) with r = 0, the baseline of Step 1.7."""
+
+    kind = "nominal"
+
+    def __init__(self, history=10, substeps=1, device="cpu"):
+        self.history, self.substeps, self.p = history, substeps, quad.load_params(1, device=device)
+
+    def step(self, xs, us):
+        return physics_step(xs[:, -1], us[:, -1], self.p, substeps=self.substeps)
+
+    def eval(self):
+        return self
+
+
 MODELS = {"U": ModelU, "P": ModelP}
 
 

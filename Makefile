@@ -1,7 +1,7 @@
 # One target per job. Uses the project venv if it exists, else whatever `python` is on PATH.
 PY := $(firstword $(wildcard .venv/Scripts/python.exe .venv/bin/python) python)
 
-.PHONY: test data train train-U-long train-U-short train-P-short train-P-check_2s figs demo track
+.PHONY: test data train train-U-long train-U-short train-P-short train-P-check_2s fig-pred sweep-pred fig-pred-smoke figs demo track
 
 test:
 	$(PY) -m pytest -q
@@ -25,7 +25,24 @@ train: train-U-long train-U-short train-P-short train-P-check_2s
 train-U-long train-U-short train-P-short train-P-check_2s:
 	$(PY) -m models.train --model $(word 2,$(subst -, ,$@)) --seed 0 --flights 4000 --budget $(word 3,$(subst -, ,$@))
 
-# Filled in by Steps 1.7-1.8.
+# Step 1.7, the prediction test (models/pred.py, configs/train.toml [sweep]).
+# fig-pred: the error table and both figures from saved evaluations in runs/eval_test/; it lists the
+# runs it needs and stops if any is missing.
+fig-pred:
+	$(PY) -m models.pred figs
+
+# The real sweep (U and P x 5 data sizes x 5 seeds, plus the nominal equations), evaluated on the test
+# flights. Run it only after the user has chosen [sweep] budget and set [sweep] use_test_flights = true.
+sweep-pred:
+	$(PY) -m models.pred sweep
+
+# Plumbing check of the whole pipeline: [smoke] budget, 2 data sizes x 2 seeds, validation flights,
+# runs_smoke/ and figs/step17_smoke_*. Not results.
+fig-pred-smoke:
+	$(PY) -m models.pred sweep --smoke
+	$(PY) -m models.pred figs --smoke
+
+# Filled in by Step 1.8.
 figs:
 	@echo make $@: not built yet, see PLAN.md && exit 1
 
