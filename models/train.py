@@ -59,18 +59,24 @@ def normaliser_for(data, n):
 
 def lr_at(k, n, lr0, lr1):
     """(3): learning rate of update k = 0 .. n-1, cosine from lr0 to lr1."""
-    raise NotImplementedError
+    return lr1 + 0.5 * (lr0 - lr1) * (1 + math.cos(math.pi * k / (n - 1)))
 
 
 def pass_rule(updates, val_losses, n, final_share, min_rel):
     """(5) on the checks so far (updates done at each check, and its validation loss).
     Returns (passed, gain); gain is NaN if any loss is not finite."""
-    raise NotImplementedError
+    if not all(math.isfinite(v) for v in val_losses):
+        return False, math.nan
+    cut = round((1 - final_share) * n)
+    b0 = min(v for u, v in zip(updates, val_losses) if u <= cut)
+    gain = (b0 - min(val_losses)) / b0
+    return gain < min_rel, gain
 
 
 def finished(out):
     """True when the run folder `out` holds a model.pt marked finished."""
-    raise NotImplementedError
+    path = pathlib.Path(out) / "model.pt"
+    return path.exists() and nets.load(path)[1].get("finished", False)
 
 
 def windows(states, actions, flights, starts, length):
@@ -94,11 +100,14 @@ def evaluate(model, S, A, chunk=500):
     return loss, pos, math.degrees(ang)
 
 
-def run(kind, seed, n_flights, cfg=None, device=None):
+def run(kind, seed, n_flights, budget="short", cfg=None, device=None):
     cfg = cfg or load_config()
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    m, t, st = cfg["model"], cfg["train"], cfg["stop"]
-    out = pathlib.Path("runs") / f"{kind}_n{n_flights}_s{seed}"
+    m, t, ps, N = cfg["model"], cfg["train"], cfg["pass"], cfg["budget"][budget]
+    out = pathlib.Path("runs") / f"{kind}_n{n_flights}_s{seed}_u{N}"
+    if finished(out):
+        print(f"skip {out}: already finished")
+        return nets.load(out / "model.pt")[1]
     out.mkdir(parents=True, exist_ok=True)
 
     data = torch.load(data_config()["data"]["out"], weights_only=False)
@@ -118,53 +127,63 @@ def run(kind, seed, n_flights, cfg=None, device=None):
     n_params = sum(p.numel() for p in model.parameters())
     opt = torch.optim.Adam(model.parameters(), lr=t["lr"])
     gen = torch.Generator(device).manual_seed(seed)
-    info = {"model": kind, "seed": seed, "flights": n_flights, "params": n_params, "device": device}
-    print(f"{kind}: {n_params:,} parameters, {n_flights} train flights, seed {seed}, {device}")
+    info = {"model": kind, "seed": seed, "flights": n_flights, "params": n_params, "device": device,
+            "budget": N, "batch": t["batch"]}
+    print(f"{kind}: {n_params:,} parameters, {n_flights} train flights, seed {seed}, {N} updates, {device}")
 
-    fields = ["epoch", "updates", "wall_s", "train_loss", "val_loss", "val_pos_m", "val_angle_deg", "improved"]
-    vals, best_state, t0 = [], None, time.perf_counter()
+    fields = ["updates", "wall_s", "lr", "train_loss", "val_loss", "val_pos_m", "val_angle_deg", "best"]
+    ups, vals, best_state, reason = [], [], None, "budget"
+    t0, total = time.perf_counter(), torch.zeros((), device=device)
     with open(out / "curve.csv", "w", newline="") as fh:
         log = csv.DictWriter(fh, fields)
         log.writeheader()
-        for epoch in range(1, st["max_epochs"] + 1):
-            model.train()
-            total = torch.zeros((), device=device)
-            for _ in range(t["updates_per_epoch"]):
-                f = torch.randint(0, n_flights, (t["batch"],), generator=gen, device=device)
-                s = torch.randint(0, T - L + 1, (t["batch"],), generator=gen, device=device)
-                loss, _ = nets.rollout_loss(model, *windows(S_tr, A_tr, f, s, L))
-                opt.zero_grad(set_to_none=True)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), t["grad_clip"])
-                opt.step()
-                total += loss.detach()
+        model.train()
+        for k in range(N):
+            lr = lr_at(k, N, t["lr"], t["lr_final"])
+            for group in opt.param_groups:
+                group["lr"] = lr
+            f = torch.randint(0, n_flights, (t["batch"],), generator=gen, device=device)
+            s = torch.randint(0, T - L + 1, (t["batch"],), generator=gen, device=device)
+            loss, _ = nets.rollout_loss(model, *windows(S_tr, A_tr, f, s, L))
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), t["grad_clip"])
+            opt.step()
+            total += loss.detach()
+            done = k + 1
+            if done % t["eval_every"] and done < N:
+                continue
+            train_loss = (total / (done - (ups[-1] if ups else 0))).item()
+            total.zero_()
             model.eval()
             val, pos, ang = evaluate(model, S_va, A_va)
+            model.train()
+            best = math.isfinite(val) and (best_state is None or val < info["val_loss"])
+            ups.append(done)
             vals.append(val)
-            best, reason = stop_check(vals, st["patience"], st["min_rel_improvement"], st["max_epochs"])
-            improved = best == len(vals) - 1 and reason != "diverged"
             wall = time.perf_counter() - t0
-            row = dict(epoch=epoch, updates=epoch * t["updates_per_epoch"], wall_s=round(wall, 1),
-                       train_loss=(total / t["updates_per_epoch"]).item(), val_loss=val,
-                       val_pos_m=pos, val_angle_deg=ang, improved=int(improved))
-            log.writerow(row)
+            log.writerow(dict(updates=done, wall_s=round(wall, 1), lr=lr, train_loss=train_loss, val_loss=val,
+                              val_pos_m=pos, val_angle_deg=ang, best=int(best)))
             fh.flush()
-            print(f"epoch {epoch:3d}  train {row['train_loss']:.4g}  val {val:.4g}  "
-                  f"at {t['horizon']} steps: {pos:.4f} m, {ang:.3f} deg  {'*' if improved else ' '}  {wall:.0f} s")
-            if improved:
-                best_state = {k: v.clone() for k, v in model.state_dict().items()}
-                info.update(best_epoch=epoch, val_loss=val, val_pos_m=pos, val_angle_deg=ang)
+            print(f"update {done:6d}  lr {lr:.2e}  train {train_loss:.4g}  val {val:.4g}  "
+                  f"at {t['horizon']} steps: {pos:.4f} m, {ang:.3f} deg  {'*' if best else ' '}  {wall:.0f} s")
+            if best:
+                best_state = {key: v.clone() for key, v in model.state_dict().items()}
+                info.update(best_update=done, val_loss=val, val_pos_m=pos, val_angle_deg=ang)
                 nets.save(model, out / "model.pt", info)
-            if reason:
+            if not (math.isfinite(train_loss) and math.isfinite(val)):
+                reason = "diverged"
                 break
     wall = time.perf_counter() - t0
-    info.update(stop=reason, epochs=epoch, wall_s=round(wall, 1),
-                updates_per_s=round(epoch * t["updates_per_epoch"] / wall, 2))
+    passed, gain = pass_rule(ups, vals, N, ps["final_share"], ps["min_rel_improvement"])
+    info.update(finished=True, stop=reason, updates_done=ups[-1], wall_s=round(wall, 1),
+                updates_per_s=round(ups[-1] / wall, 2), passed=passed and reason == "budget", final_fifth_gain=gain)
     if best_state is not None:
         model.load_state_dict(best_state)
-        nets.save(model, out / "model.pt", info)
-    print(f"stopped: {reason} after {epoch} epochs ({wall / 60:.1f} min, {info['updates_per_s']} updates/s); "
-          f"kept epoch {info.get('best_epoch')}; wrote {out}")
+    nets.save(model, out / "model.pt", info)
+    print(f"stop: {reason} after {ups[-1]} updates ({wall / 60:.1f} min, {info['updates_per_s']} updates/s); "
+          f"kept update {info.get('best_update')}; final-fifth gain {gain:.2%}: "
+          f"{'PASS' if info['passed'] else 'FAIL'}; wrote {out}")
     return info
 
 
@@ -175,5 +194,6 @@ if __name__ == "__main__":
     ap.add_argument("--model", choices=sorted(nets.MODELS), required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--flights", type=int, default=4000)
+    ap.add_argument("--budget", choices=sorted(load_config()["budget"]), default="short")
     a = ap.parse_args()
-    run(a.model, a.seed, a.flights)
+    run(a.model, a.seed, a.flights, a.budget)
