@@ -89,7 +89,7 @@ Write `sim/quad.py`, a rigid-body quadrotor.
 - The network predicts only the leftover linear and angular acceleration.
 - After every step, project the rotation back onto a valid rotation matrix.
 
-* [ ] **Done when:** model P trains without diverging on rollouts of 2 seconds.
+* [x] **Done when:** model P trains without diverging on rollouts of 2 seconds.
 
 ### Step 1.7: Test prediction
 
