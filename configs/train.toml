@@ -49,6 +49,22 @@ short = 3000
 #   P: val loss 1.624 -> 0.522, so 12,000 is +212% worse on position and +96% worse on rotation (437.7 min).
 #   Both 48,000 runs still fail the final-fifth rule (U 4.62%, P 3.12%).
 xlong = 48000
+# CANDIDATE RULE UNDER TEST, not yet the user's choice (written 19 Dec 2026, before its runs):
+#   updates proportional to training flights, 12 per flight, anchored at 48,000 for 4,000 flights:
+#   100 -> 1,200; 300 -> 3,600; 1,000 -> 12,000 (long); 3,000 -> 36,000; 4,000 -> 48,000 (xlong).
+#   The same for U and P. Each run keeps its own cosine schedule over its own budget.
+# Why: U on 100 flights at 48,000 (seed 0) kept update 1,600 (5.05 cm, 1.96 deg at 0.5 s), then overfit.
+# Check runs, seed 0, validation only, one process at a time, in this order:
+#   U n100 rule_n100; U n300 rule_n300; P n100 rule_n100; P n300 rule_n300; P n100 rule_n100_x4.
+# Pass criteria, fixed before the runs (0.5 s errors of the kept checkpoint):
+#   (a) U n100 at 1,200 is no worse than 5.05 cm, the 48,000 run's best on 100 flights.
+#   (b) No run's best checkpoint lands far before its end. Each is reported as best update / budget.
+#       "Far before" is read as before the final fifth: share < 1 - [pass] final_share = 0.8.
+#   (c) P n100 at 4,800 is less than 5% better than at 1,200, on position and on rotation:
+#       each 1,200 error <= 1.05 x the 4,800 error (the plateau_tolerance convention in [pass]).
+rule_n100 = 1200
+rule_n300 = 3600
+rule_n100_x4 = 4800    # 4 x the rule's budget for 100 flights: the over-budget check (c)
 
 [pass]
 # "Validation error stops falling" (PLAN.md Step 1.5 Done-when), fixed before the v2 runs:
