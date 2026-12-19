@@ -65,6 +65,9 @@ xlong = 48000
 rule_n100 = 1200
 rule_n300 = 3600
 rule_n100_x4 = 4800    # 4 x the rule's budget for 100 flights: the over-budget check (c)
+# OUTCOME (19 Dec 2026, 03:43-05:12): the rule FAILED. (a) FAIL: U n100 at 1,200 = 7.09 cm, still improving.
+# (b) FAIL: P n100 and n300 kept updates 400 and 1,200 (shares 0.33, 0.33, 0.08 at 4x). (c) passed only trivially
+# (both P n100 runs kept update 400). The right stopping point depends on the model as well as the data size.
 
 [pass]
 # "Validation error stops falling" (PLAN.md Step 1.5 Done-when), fixed before the v2 runs:
