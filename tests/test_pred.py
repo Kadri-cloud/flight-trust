@@ -75,3 +75,14 @@ def test_preflight_refuses_a_mismatched_finished_run_before_any_training(tmp_pat
     nets.save(nets.ModelU(norm, 8, 10), out / "model.pt", info={"finished": True, "recipe": stale})
     with pytest.raises(RuntimeError, match="another recipe"):
         pred.preflight(cfg, smoke=True, root=root)
+
+
+@pytest.mark.parametrize("smoke", [False, True])
+def test_worker_shares_cover_every_run_exactly_once(smoke):
+    runs = pred.sweep_runs(CFG, smoke)
+    for n in range(1, len(runs) + 2):                     # more workers than runs leaves some idle
+        shares = [pred.share(runs, f"{i}/{n}") for i in range(n)]
+        assert sorted(r for s in shares for r in s) == sorted(runs)
+    for bad in ("2/2", "-1/2", "0/0", "1", "a/b"):
+        with pytest.raises(SystemExit, match="worker"):
+            pred.share(runs, bad)
