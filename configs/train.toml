@@ -96,10 +96,15 @@ eval_every = 50
 
 [sweep]
 # Step 1.7 prediction test (models/pred.py). Every run: train.run(kind, seed, flights, budget).
-# OPEN CHOICE, for the user to decide before the real sweep: `budget`, a key of [budget].
-#   Estimated wall time of the 50 runs, one process, batch 1024 (Step 1.6 speeds: U 7 to 9, P 2.07
-#   updates/s): short (3,000) about 13 h, long (12,000) about 50 h. Seed 0 at 4,000 flights exists already.
-budget = "short"
+# FIXED by the user on 20 Dec 2026, before any sweep run: every run, U and P at every data size,
+#   trains for xlong = 48,000 updates and keeps its best validation checkpoint. Not to be changed
+#   after seeing sweep results. Measured per run: U about 1.6 to 1.9 h, P about 7.3 h (laptop).
+#   The seed-0 runs U n100, U n4000 and P n4000 at 48,000 pass the recipe check and are reused.
+# Machines: U runs on the laptop (RTX 3060 Laptop), P runs on rented GPUs later; each run trains whole
+#   on one machine, and its folder records the machine in machine.txt.
+# STILL OPEN (the user's): whether 4,000 flights stays in `flights` (the Step 2.2 question),
+#   unlocking the test flights, and the Step 1.5 Done-when wording.
+budget = "xlong"
 kinds = ["U", "P"]
 flights = [100, 300, 1000, 3000, 4000]   # the first n of the shuffled train list; 4000 = all of it
 seeds = 5                                # seeds 0 .. 4 for every kind and data size
