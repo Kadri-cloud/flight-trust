@@ -1,7 +1,7 @@
 # Running flight-trust on a Runpod pod
 
 A pod bills by the second for as long as it runs, even when it sits idle. For now the only job is the
-**timing check** (about 10 to 20 minutes of running, plus a few minutes of setup). The real sweep
+**timing check** (about 15 to 25 minutes of running, plus a few minutes of setup). The real sweep
 comes later, after you agree to it. Its commands will be added here then.
 
 ## 1. Deploy a pod (Runpod website)
@@ -92,7 +92,8 @@ Or, in JupyterLab, right-click `timing.md` and choose **Download**.
 Do this as soon as the results are on the laptop.
 
 - **Stop:** the GPU stops billing. The volume disk keeps its files and costs a little storage while
-  stopped. A stopped pod may not get its GPU back at once.
+  stopped. A stopped pod may not get its GPU back at once. After a Start, run
+  `bash /workspace/flight-trust/scripts/runpod_setup.sh` again first: it reinstalls uv and keeps the rest.
 - **Terminate:** this deletes the pod and its disk. Nothing bills after that.
 
 For the timing check alone, terminate once `timing.md` is on the laptop.

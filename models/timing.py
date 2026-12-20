@@ -1,4 +1,4 @@
-"""Timing check for a rented GPU pod (docs/runpod.md), about 10 to 20 minutes, validation flights only.
+"""Timing check for a rented GPU pod (docs/runpod.md), about 15 to 25 minutes, validation flights only.
 
     python -m models.timing [--u-updates 600] [--p-updates 400] [--procs 1 2 4] [--eval-every 200]
 
@@ -55,7 +55,7 @@ def machine():
     gpu = (f"{torch.cuda.get_device_name(0)}, {torch.cuda.get_device_properties(0).total_memory / 2**30:.1f} GB"
            if torch.cuda.is_available() else "none")
     return [f"CPU: {cpu}", f"vCPUs this process may use: {vcpus} (os.cpu_count {os.cpu_count()}; cgroup quota {quota})",
-            f"GPU: {gpu}", f"Python {platform.python_version()}, torch {torch.__version__}, CUDA {torch.version.cuda}"]
+            f"GPU: {gpu}", f"Python {platform.python_version()}, torch {torch.__version__}, CUDA {torch.version.cuda}, torch CPU threads {torch.get_num_threads()}"]
 
 
 def one(kind, seed, updates, eval_every, root):

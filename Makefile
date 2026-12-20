@@ -42,7 +42,7 @@ fig-pred-smoke:
 	$(PY) -m models.pred sweep --smoke
 	$(PY) -m models.pred figs --smoke
 
-# Speed check for a rented GPU pod (docs/runpod.md), about 10 to 20 minutes, validation only: U in 1
+# Speed check for a rented GPU pod (docs/runpod.md), about 15 to 25 minutes, validation only: U in 1
 # process, then P in 1, 2 and 4 processes at once; writes runs_timing/<time>/timing.md.
 timing:
 	$(PY) -m models.timing

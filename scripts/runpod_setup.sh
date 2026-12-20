@@ -31,7 +31,7 @@ if [ "${1:-}" = "--check-data" ]; then
     exit
 fi
 
-cuda=$(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version: *\([0-9]*\).*/\1/p' | head -1)
+cuda=$(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version: *\([0-9]*\).*/\1/p' | head -1 || true)
 if [ -z "$cuda" ]; then
     echo "STOP: nvidia-smi finds no GPU. Deploy a GPU pod."; exit 1
 fi
@@ -44,10 +44,11 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 
 WORK=/workspace; [ -d "$WORK" ] || WORK=$HOME
+export UV_PYTHON_INSTALL_DIR="$WORK/.uv-python"    # on the volume disk, so .venv still works after a stop and start
 [ -d "$WORK/flight-trust/.git" ] || git clone "$REPO_URL" "$WORK/flight-trust"
 cd "$WORK/flight-trust"
 
-[ -x .venv/bin/python ] || uv venv --python 3.11.15 .venv
+[ -x .venv/bin/python ] || uv venv --clear --python 3.11.15 .venv
 uv pip install --python .venv/bin/python -r requirements.txt --torch-backend cu130
 .venv/bin/python -c "
 import platform, torch
@@ -59,5 +60,5 @@ print(f'python {platform.python_version()}, torch {torch.__version__}, GPU {torc
 mkdir -p data
 check_data data/flights.pt
 echo
-echo "Ready. Next, the timing check (about 10 to 20 minutes):"
+echo "Ready. Next, the timing check (about 15 to 25 minutes):"
 echo "  cd $WORK/flight-trust && .venv/bin/python -m models.timing"
