@@ -1,6 +1,6 @@
 """The prediction test (PLAN.md Step 1.7): U, P and the nominal equations, open loop.
 
-    python -m models.pred sweep [--smoke] [--split val|test]   train and evaluate every run
+    python -m models.pred sweep [--smoke] [--split val|test] [--worker i/N]   train and evaluate every run
     python -m models.pred figs  [--smoke] [--split val|test]   table and figures from saved results
 
 Settings: configs/train.toml [sweep] (and [smoke]). The real sweep's budget is an OPEN CHOICE left
@@ -11,6 +11,8 @@ the validation flights, and labels its figures SMOKE.
 sweep: for kind in (U, P), n in [sweep] flights, seed in 0 .. seeds-1, train.run(kind, seed, n,
 budget) (a finished run with the same recipe is skipped), then evaluate it, and the nominal
 equations once, on the chosen split. Writes <root>/eval_<split>/<run>.csv and nominal.csv.
+With --worker i/N, N processes or pods share the run list (share: every N-th run from the i-th) and
+each trains and evaluates only its own share; worker 0 also evaluates the nominal equations.
 
 figs: reads only those CSVs, says which runs it needs and which are missing, and writes
 figs/step17[_smoke]_table.md, figs/step17[_smoke]_error_vs_horizon.png and
@@ -50,6 +52,18 @@ def sweep_runs(cfg, smoke=False):
     s = cfg["sweep"]
     flights, seeds = (s["smoke_flights"], s["smoke_seeds"]) if smoke else (s["flights"], s["seeds"])
     return [(kind, n, seed) for kind in s["kinds"] for n in flights for seed in range(seeds)]
+
+
+def share(runs, worker):
+    """Worker "i/N"'s share of the run list: every N-th run from the i-th. N workers (processes or pods)
+    cover the list once, with no overlap, and each gets a like mix of U and P."""
+    try:
+        i, n = map(int, worker.split("/"))
+    except ValueError:
+        i, n = -1, 0
+    if not 0 <= i < n:
+        raise SystemExit(f"--worker {worker!r}: give i/N with 0 <= i < N, e.g. 0/2 and 1/2")
+    return runs[i::n]
 
 
 def check_split(split, cfg):
@@ -121,12 +135,13 @@ def preflight(cfg, smoke=False, root=None):
         train.finished(train.run_dir(kind, seed, n, budget, cfg, root), train.recipe_for(kind, n, seed, N, t, cfg["model"]))
 
 
-def sweep(smoke, split, cfg, device):
+def sweep(smoke, split, cfg, device, worker="0/1"):
     check_split(split, cfg)                        # before any training
     preflight(cfg, smoke)
     root, budget = setup(smoke, cfg)
     s, m = cfg["sweep"], cfg["model"]
-    for kind, n, seed in sweep_runs(cfg, smoke):
+    mine = share(sweep_runs(cfg, smoke), worker)
+    for kind, n, seed in mine:
         train.run(kind, seed, n, budget, cfg, device, root)
     data = torch.load(data_config()["data"]["out"], weights_only=False)
     S, A = eval_windows(*split_flights(data, split, cfg), s["starts_s"], m["history"], s["horizon_steps"])
@@ -134,7 +149,8 @@ def sweep(smoke, split, cfg, device):
     out = root / f"eval_{split}"
     out.mkdir(parents=True, exist_ok=True)
     t = nets.DT * torch.arange(1, s["horizon_steps"] + 1)
-    for name in eval_names(cfg, smoke):
+    names = [train.run_dir(k, seed, n, budget, cfg, root).name for k, n, seed in mine]
+    for name in names + (["nominal"] if worker.startswith("0/") else []):      # the nominal once, by worker 0
         model = (nets.Nominal(m["history"], m["substeps"], device) if name == "nominal"
                  else nets.load(root / name / "model.pt", device)[0].eval())
         r = summarise(*rollout_errors(model, S, A, s["horizon_steps"], device))
@@ -247,11 +263,12 @@ if __name__ == "__main__":
     ap.add_argument("what", choices=["sweep", "figs"])
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--split", choices=["val", "test"], help="default: test, or val with --smoke")
+    ap.add_argument("--worker", default="0/1", help="sweep only: i/N trains and evaluates this worker's share")
     a = ap.parse_args()
     split = a.split or ("val" if a.smoke else "test")
     cfg = train.load_config()
     FIGS.mkdir(exist_ok=True)
     if a.what == "sweep":
-        sweep(a.smoke, split, cfg, "cuda" if torch.cuda.is_available() else "cpu")
+        sweep(a.smoke, split, cfg, "cuda" if torch.cuda.is_available() else "cpu", a.worker)
     else:
         figs(a.smoke, split, cfg)
