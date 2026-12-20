@@ -1,7 +1,7 @@
 # One target per job. Uses the project venv if it exists, else whatever `python` is on PATH.
 PY := $(firstword $(wildcard .venv/Scripts/python.exe .venv/bin/python) python)
 
-.PHONY: test data train train-U-long train-U-short train-P-short train-P-check_2s fig-pred sweep-pred fig-pred-smoke figs demo track
+.PHONY: test data train train-U-long train-U-short train-P-short train-P-check_2s fig-pred sweep-pred fig-pred-smoke timing figs demo track
 
 test:
 	$(PY) -m pytest -q
@@ -41,6 +41,11 @@ sweep-pred:
 fig-pred-smoke:
 	$(PY) -m models.pred sweep --smoke
 	$(PY) -m models.pred figs --smoke
+
+# Speed check for a rented GPU pod (docs/runpod.md), about 10 to 20 minutes, validation only: U in 1
+# process, then P in 1, 2 and 4 processes at once; writes runs_timing/<time>/timing.md.
+timing:
+	$(PY) -m models.timing
 
 # Filled in by Step 1.8.
 figs:
