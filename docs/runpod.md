@@ -97,3 +97,19 @@ Do this as soon as the results are on the laptop.
 - **Terminate:** this deletes the pod and its disk. Nothing bills after that.
 
 For the timing check alone, terminate once `timing.md` is on the laptop.
+
+## Measured, 22 December 2026 (RTX 4090, AMD EPYC 7C13, 16 vCPU, $0.90 an hour)
+
+| Processes at once | Updates/s, total | Updates/s, each |
+| --- | --- | --- |
+| U x1 | 18.0 | 18.0 |
+| P x1 | 2.3 | 2.3 |
+| P x4 | 9.6 | 2.4 |
+| P x8 | 12.3 | 1.5 |
+| P x8 with NVIDIA MPS | 18.8 | 2.35 |
+
+- MPS lets processes overlap on the GPU instead of taking turns. For the three seeds compared (0, 3, 7),
+  losses and errors at update 400 were identical with and without it. Start it before the runs:
+  `export CUDA_MPS_PIPE_DIRECTORY=/tmp/mps CUDA_MPS_LOG_DIRECTORY=/tmp/mpslog; mkdir -p /tmp/mps /tmp/mpslog; nvidia-cuda-mps-control -d`
+- Each P process takes about 2.46 GB of GPU memory, so 8 fit on a 24 GB card; 10 ran out of memory.
+- Set **Edit Pod > Lifecycle > Stop automatically**, and keep the repo on a volume disk, so a stop keeps the runs.
