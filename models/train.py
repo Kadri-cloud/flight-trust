@@ -89,7 +89,8 @@ def recipe_for(kind, n_flights, seed, updates, t, m):
     return {"kind": kind, "flights": n_flights, "seed": seed, "budget": updates, "batch": t["batch"],
             "horizon": t["horizon"], "lr": t["lr"], "lr_final": t["lr_final"], "grad_clip": t["grad_clip"],
             "eval_every": t["eval_every"], "hidden": m["hidden"], "history": m["history"],
-            "substeps": m["substeps"] if kind == "P" else None}
+            "substeps": m["substeps"] if kind == "P" else None,
+            **({"carry": True} if m.get("carry") else {})}      # absent for older runs, so their recipes still match
 
 
 def finished(out, recipe=None):
@@ -175,7 +176,7 @@ def run(kind, seed, n_flights, budget="short", cfg=None, device=None, root="runs
     del data
 
     torch.manual_seed(seed)
-    extra = {"substeps": m["substeps"]} if kind == "P" else {}
+    extra = {**({"substeps": m["substeps"]} if kind == "P" else {}), **({"carry": True} if m.get("carry") else {})}
     model = nets.MODELS[kind](norm, m["hidden"], m["history"], **extra).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     opt = torch.optim.Adam(model.parameters(), lr=t["lr"])

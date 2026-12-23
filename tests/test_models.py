@@ -394,3 +394,27 @@ def test_a_diverged_run_says_so_when_it_is_skipped(one_diverging_run, capsys):
     sweep()
     skipped = [line for line in capsys.readouterr().out.splitlines() if line.startswith("skip")]
     assert len(skipped) == 1 and "diverged" in skipped[0] and "elete" in skipped[0]
+
+
+# ---- carried GRU state, models/nets.py equation (3b) ----
+
+@pytest.mark.parametrize("kind", ["U", "P"])
+def test_carried_state_reads_the_whole_growing_history(kind, tmp_path):
+    g = torch.Generator().manual_seed(3)
+    S, A = 0.02 * torch.randn(5, 20, 18, generator=g), 3 + torch.rand(5, 19, 4, generator=g)
+    S[..., [6, 10, 14]] += 1                                     # close to level, so P's physics stays sane
+    norm = nets.fit_normaliser(S, A, torch.arange(5))
+    model = nets.MODELS[kind](norm, 16, 12, carry=True).eval()
+    nets.save(model, tmp_path / "m.pt")
+    model = nets.load(tmp_path / "m.pt")[0].eval()              # carry survives a checkpoint
+    got, xs = nets.rollout(model, S, A, 6), S[:, :12]
+    for k in range(6):                                           # the slow way: re-read everything so far
+        x = model.predict(xs[:, -1], A[:, 11 + k], nets.encode(model, xs, A[:, :12 + k]))
+        torch.testing.assert_close(got[:, k], x, atol=1e-4, rtol=1e-4)
+        xs = torch.cat([xs, x[:, None]], 1)
+
+
+def test_recipe_names_a_carried_state_only_when_used():
+    args = ("P", 4000, 0, 3000, CFG["train"])
+    assert "carry" not in train.recipe_for(*args, CFG["model"])
+    assert train.recipe_for(*args, {**CFG["model"], "carry": True})["carry"] is True

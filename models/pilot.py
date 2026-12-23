@@ -2,7 +2,7 @@
 
     python -m models.pilot data              fly data/flights_pilot.pt
     python -m models.pilot fits [--quick]    score the parameter fits (no training)
-    python -m models.pilot train U|P         train one model, seed 0, 4,000 flights, into runs_pilot/
+    python -m models.pilot train U|P [--seed S] [--carry H]   train one model, 4,000 flights, into runs_pilot/
     python -m models.pilot score             all rows in one table
 
 Why. In data/flights.pt only mass, three inertias and the thrust coefficient vary, and the states are
@@ -35,6 +35,25 @@ PASS MARK, on mean position error at 0.5 s AND at 1 s, for the better of U and P
   loss        anything else
 GATE before training: if `told` at 0.1 s is not at least 20% below the best "not told" fit at 0.1 s, a
 win is out of reach, and nothing is trained.
+
+ADDENDUM, 23 December 2026, after an internal review and before any run it describes. What was known by
+then: the gate (passed), and model U's (seed 0) validation numbers during training, up to about 80% of its
+updates; no model had been scored against the fits. Nothing above changes, and "BOTH look-backs" there
+means 0.1 s and 1 s.
+  (a) Repeats: seeds 1 and 2 of the design above, to show the spread. The pass mark still reads seed 0.
+  (b) Longer look-back: models that read 0.5 s (--carry 50) or 1 s (--carry 100) of history once and then
+      carry the GRU state (models/nets.py equation 3b). Same size, budget and flights.
+      Their own mark, on the mean over the seeds run, for the better of U and P at that look-back:
+        win    at least 20% below the best "not told" fit at ANY look-back up to 1 s, at 0.5 s AND 1 s
+        loss   anything else
+      Seeds 0 and 1 of each. Carrying the state is also a new mechanism, so --carry 10 (P, seed 0) runs as a
+      control: the same 0.1 s of history as the design above, carried instead of re-read.
+      Drop rule, read once at 3,000 updates: if the control's validation loss is more than 10% above that of
+      the re-reading P with the same seed, or a carried model's 2 s rollouts are not finite, the carried runs stop.
+  (c) `told` is a rival, not only a ceiling: it is the ordinary physics fit plus one motor-delay number,
+      and such fits are published. It is always shown beside the models. A model that beats the "not told"
+      fits but not `told` shows that learning can stand in for a missing equation, not that it beats physics.
+  (d) The fits use 20 iterations: with 1 s of history `told` had not converged in 8. The others barely move.
 """
 import argparse
 import copy
@@ -137,7 +156,7 @@ class Fit:
         r = torch.cat([d[..., :3] / NOISE[0], d[..., 3:6] / NOISE[1], att.reshape(*X.shape[:2], 3) / NOISE[2], d[..., 15:] / NOISE[3]], -1)
         return torch.cat([r.flatten(1), z / self.sd], 1)
 
-    def solve(self, X, U, iters=8):
+    def solve(self, X, U, iters=20):
         """Levenberg-Marquardt per window, with a forward-difference Jacobian."""
         B, D = len(X), len(self.sd)
         z, lam = torch.zeros(B, D, dtype=F64, device=X.device), torch.full((B, 1), 1e-3, dtype=F64, device=X.device)
@@ -175,11 +194,11 @@ def report(name, pred_pos, X, marks):
     return row
 
 
-def score_fits(quick=False, chunk=250):
+def score_fits(quick=False, chunk=125):
     N, X, U, marks = windows(quick)
     print(f"{len(N)} validation windows; mean position error (cm)\n| method | 0.5 s | 1 s | 2 s |\n| --- | --- | --- | --- |")
     rows = {"nominal": report("nominal physics", nets.rollout(nets.Nominal(10, 5, "cuda"), N[:, LONG - 10:].float(), U[:, LONG - 10:], U.shape[1] - LONG + 1)[..., :3], X, marks)}
-    for back in (10, LONG):
+    for back in (10, 50, LONG):
         for family in Fit.EXTRA:
             f, out = Fit(family, "cuda"), []
             for i in range(0, len(N), chunk):
@@ -189,16 +208,30 @@ def score_fits(quick=False, chunk=250):
     return rows
 
 
+def root(carry):
+    """The published design trains into runs_pilot/; the longer look-backs into their own folders."""
+    return f"{ROOT}/carry{carry}" if carry else ROOT
+
+
 def score_models():
     N, X, U, marks = windows()
-    for kind in ("U", "P"):
-        path = train.run_dir(kind, 0, 4000, "xlong", train.load_config(), ROOT) / "model.pt"
-        if path.exists():
-            model, info = nets.load(path, "cuda")
-            with torch.no_grad():
-                Y = torch.cat([nets.rollout(model.eval(), a, b, U.shape[1] - LONG + 1)[..., :3] for a, b in
-                               zip(N[:, LONG - 10:].float().split(500), U[:, LONG - 10:].float().split(500))])
-            report(f"model {kind}, 0.1 s look-back" + ("" if info.get("finished") else " (still training)"), Y, X, marks)
+    for carry in (0, 10, 50, 100):
+        for kind in ("U", "P"):
+            rows = []
+            for seed in range(3):
+                path = train.run_dir(kind, seed, 4000, "xlong", train.load_config(), root(carry)) / "model.pt"
+                if not path.exists():
+                    continue
+                model, info = nets.load(path, "cuda")
+                H = model.history
+                with torch.no_grad():
+                    Y = torch.cat([nets.rollout(model.eval(), a, b, U.shape[1] - LONG + 1)[..., :3] for a, b in
+                                   zip(N[:, LONG - H:].float().split(500), U[:, LONG - H:].float().split(500))])
+                state = "" if info.get("stop") == "budget" else f" ({info.get('stop', 'still training')})"
+                rows.append(report(f"model {kind}, {H / 100:g} s look-back{' (carried)' if carry else ''}, seed {seed}{state}", Y, X, marks))
+            if len(rows) > 1:
+                print(f"| model {kind}, {(carry or 10) / 100:g} s look-back, mean of {len(rows)} | "
+                      + " | ".join(f"{sum(c) / len(rows):.2f}" for c in zip(*rows)) + " |", flush=True)
 
 
 if __name__ == "__main__":
@@ -206,6 +239,8 @@ if __name__ == "__main__":
     ap.add_argument("what", choices=["data", "fits", "train", "score"])
     ap.add_argument("kind", nargs="?", choices=["U", "P"])
     ap.add_argument("--quick", action="store_true", help="fits: every 8th window")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--carry", type=int, default=0, metavar="H", help="train: read H steps once, then carry the GRU state")
     a = ap.parse_args()
     if a.what == "data":
         if OUT.exists():
@@ -217,7 +252,10 @@ if __name__ == "__main__":
         torch.save(out, OUT)
     elif a.what == "train":
         train.data_config = lambda: {"data": {"out": str(OUT)}}      # train.run reads the pilot flights
-        train.run(a.kind, 0, 4000, "xlong", root=ROOT)
+        cfg = train.load_config()
+        if a.carry:
+            cfg["model"] |= {"history": a.carry, "carry": True}
+        train.run(a.kind, a.seed, 4000, "xlong", cfg, root=root(a.carry))
     else:
         with torch.no_grad():
             score_fits(a.quick)

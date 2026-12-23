@@ -35,6 +35,11 @@ the four motor thrusts in N (after the clamp).
     The actions come from the data; the states after x_t are the model's own predictions.
     No true state after x_t is ever read. So u_j first changes x_hat_(j+1).
 
+(3b) Carried state (models built with carry=True; an option added on 23 December 2026). The GRU reads the
+    H true states and actions once, then takes one step per prediction, on its own newest prediction and
+    the next action. The history grows instead of sliding, so nothing measured is forgotten, and a
+    long H costs one longer read rather than H GRU steps per prediction. Same parameters as (2) and (6).
+
 (4) Training loss, for a window of true states x_(t-9) .. x_(t+K) (K = 50):
         L = sum_(k=1..K) (1/18) sum_d ((x_hat_(t+k),d - x_(t+k),d) / sigma_x,d)^2
     averaged over the windows of a batch. sigma_x is the train state std of (1), so the
@@ -125,20 +130,25 @@ def fit_normaliser(states, actions, flights, substeps=1):
     return norm
 
 
+def inputs(model, xs, us):
+    """The GRU's normalised inputs (B, n, 22)."""
+    return torch.cat([(xs - model.x_mean) / model.x_std, (us - model.u_mean) / model.u_std], -1)
+
+
 def encode(model, xs, us):
     """Equation (2)'s GRU over the normalised history: the last hidden state g_t (B, hidden)."""
-    s = torch.cat([(xs - model.x_mean) / model.x_std, (us - model.u_mean) / model.u_std], -1)
-    return model.gru(s)[0][:, -1]
+    return model.gru(inputs(model, xs, us))[0][:, -1]
 
 
 class ModelU(nn.Module):
-    """Equation (2). norm is fit_normaliser()'s dict; hidden is the GRU width."""
+    """Equation (2). norm is fit_normaliser()'s dict; hidden is the GRU width. carry: equation (3b)."""
 
     kind = "U"
 
-    def __init__(self, norm, hidden, history=10):
+    def __init__(self, norm, hidden, history=10, carry=False):
         super().__init__()
-        self.hidden, self.history = hidden, history
+        self.hidden, self.history, self.carry = hidden, history, carry
+        self.extra = {"carry": True} if carry else {}
         for key in NORM_KEYS:
             self.register_buffer(key, norm[key].detach().clone().float())
         self.gru = nn.GRU(18 + 4, hidden, batch_first=True)
@@ -146,7 +156,11 @@ class ModelU(nn.Module):
 
     def step(self, xs, us):
         """xs (B, history, 18) and us (B, history, 4), oldest first -> x_next (B, 18)."""
-        return xs[:, -1] + self.dx_mean + self.dx_std * self.head(encode(self, xs, us))
+        return self.predict(xs[:, -1], us[:, -1], encode(self, xs, us))
+
+    def predict(self, x, u, g):
+        """x_next from the newest state, the newest action and the GRU state g (B, hidden)."""
+        return x + self.dx_mean + self.dx_std * self.head(g)
 
 
 class ModelP(nn.Module):
@@ -154,10 +168,10 @@ class ModelP(nn.Module):
 
     kind = "P"
 
-    def __init__(self, norm, hidden, history=10, substeps=1):
+    def __init__(self, norm, hidden, history=10, substeps=1, carry=False):
         super().__init__()
-        self.hidden, self.history, self.substeps = hidden, history, substeps
-        self.extra = {"substeps": substeps}
+        self.hidden, self.history, self.substeps, self.carry = hidden, history, substeps, carry
+        self.extra = {"substeps": substeps, **({"carry": True} if carry else {})}
         for key in NORM_KEYS + RES_KEYS:
             self.register_buffer(key, norm[key].detach().clone().float())
         nominal = quad.load_params(1)            # configs/quad.toml, kept with the checkpoint
@@ -169,9 +183,13 @@ class ModelP(nn.Module):
 
     def step(self, xs, us):
         """xs (B, history, 18) and us (B, history, 4), oldest first -> x_next (B, 18)."""
-        r = self.res_mean + self.res_std * self.head(encode(self, xs, us))
+        return self.predict(xs[:, -1], us[:, -1], encode(self, xs, us))
+
+    def predict(self, x, u, g):
+        """x_next from the newest state, the newest action and the GRU state g (B, hidden)."""
+        r = self.res_mean + self.res_std * self.head(g)
         p = quad.Params(**{name: getattr(self, "nominal_" + name) for name in self.fields})
-        return physics_step(xs[:, -1], us[:, -1], p, r, self.substeps)
+        return physics_step(x, u, p, r, self.substeps)
 
 
 class Nominal:
@@ -196,6 +214,14 @@ def rollout(model, states, actions, steps):
     """Equation (3). Reads only states[:, :history] (B, >= history, 18) and actions (B, >= history - 1 + steps, 4).
     Returns the predicted states (B, steps, 18): x_hat_(t+1) .. x_hat_(t+steps)."""
     H = model.history
+    if getattr(model, "carry", False):          # (3b)
+        x, z, h, preds = states[:, H - 1], inputs(model, states[:, :H], actions[:, :H]), None, []
+        for k in range(steps):
+            out, h = model.gru(z, h)
+            x = model.predict(x, actions[:, H - 1 + k], out[:, -1])
+            preds.append(x)
+            z = inputs(model, x[:, None], actions[:, H + k:H + k + 1]) if k + 1 < steps else None
+        return torch.stack(preds, 1)
     xs, preds = states[:, :H], []
     for k in range(steps):
         x = model.step(xs, actions[:, k:k + H])     # u_(t+k-9) .. u_(t+k)
