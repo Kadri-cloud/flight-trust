@@ -358,3 +358,39 @@ def test_a_cut_off_run_resumes_only_with_the_same_recipe(tmp_path, fake_flights)
     tiny_run(tmp_path, cut_at=6)
     with pytest.raises(RuntimeError, match="another recipe"):
         tiny_run(tmp_path, batch=16)                    # same folder, another batch
+
+
+# ---- Step 1.7: a run that diverged is never taken for a result ----
+
+@pytest.fixture
+def one_diverging_run(tmp_path, monkeypatch, fake_flights):
+    """A smoke sweep of one U run whose learning rate turns NaN after its first validation check."""
+    from models import pred
+    monkeypatch.setattr(pred, "data_config", train.data_config)
+    monkeypatch.chdir(tmp_path)
+    real = train.lr_at
+    monkeypatch.setattr(train, "lr_at", lambda k, *rest: math.nan if k == 2 else real(k, *rest))
+    sweep = {**CFG["sweep"], "kinds": ["U"], "smoke_flights": [4], "smoke_seeds": 1, "starts_s": [0.2], "horizon_steps": 5, "marks_steps": [1, 3, 5]}
+    cfg = {**CFG, "sweep": sweep, "smoke": {"updates": 8, "batch": 8, "eval_every": 2, "horizon": 3}}
+    return cfg, train.run_dir("U", 0, 4, "smoke", cfg, "runs_smoke"), lambda: pred.sweep(True, "val", cfg, "cpu")
+
+
+def test_a_diverged_run_is_kept_out_of_the_results(one_diverging_run, capsys):
+    _, out, sweep = one_diverging_run
+    old = out.parent / "eval_val" / f"{out.name}.csv"
+    old.parent.mkdir(parents=True)
+    old.write_text("left over from an earlier evaluation")
+    sweep()
+    info = nets.load(out / "model.pt")[1]
+    assert info["stop"] == "diverged" and info["best_update"] == 2           # a checkpoint from before the divergence exists
+    assert not old.exists() and (old.parent / "nominal.csv").exists()        # so fig-pred lists this run as missing
+    assert "diverged" in capsys.readouterr().out.splitlines()[-2]
+
+
+def test_a_diverged_run_says_so_when_it_is_skipped(one_diverging_run, capsys):
+    _, _, sweep = one_diverging_run
+    sweep()
+    capsys.readouterr()
+    sweep()
+    skipped = [line for line in capsys.readouterr().out.splitlines() if line.startswith("skip")]
+    assert len(skipped) == 1 and "diverged" in skipped[0] and "elete" in skipped[0]
