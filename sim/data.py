@@ -124,8 +124,8 @@ def draw(seeds, cfg, steps):
     return params, path, n
 
 
-def generate(cfg, n_flights=None, seed=None, seconds=None, device="cpu", dtype=F64):
-    """Fly the flights (equation 5). Returns float32 states (N, T+1, 18), actions (N, T, 4),
+def generate(cfg, n_flights=None, seed=None, seconds=None, device="cpu", dtype=F64, step=quad.step, control=None):
+    """Fly the flights (equation 5) with the plant `step` and the PID gains `control` (default: configs/control.toml). Returns float32 states (N, T+1, 18), actions (N, T, 4),
     p_ref (N, T+1, 3), params (N, 5) in PARAM_NAMES order, int64 seeds (N,), and path
     (float64 coefficients for reference())."""
     d = cfg["data"]
@@ -141,7 +141,7 @@ def generate(cfg, n_flights=None, seed=None, seconds=None, device="cpu", dtype=F
     path = {k: v.to(**to) for k, v in path_cpu.items()}
     push = push.to(**to)
     ref = lambda t: reference(path, t)
-    pilot = pid.PID(n, track.load_config(), **to)        # nominal parameters only
+    pilot = pid.PID(n, control or track.load_config(), **to)        # nominal parameters only
 
     p_ref, v_ref, _ = ref(torch.arange(steps + 1, dtype=F64) * CONTROL_DT)
     x = torch.zeros(n, 18, **to)
@@ -153,7 +153,7 @@ def generate(cfg, n_flights=None, seed=None, seconds=None, device="cpu", dtype=F
     with torch.no_grad():
         for k in range(steps):
             u = torch.minimum((pilot(x, k * CONTROL_DT, ref) + push[:, k]).clamp(min=0), plant.max_thrust[:, None])
-            x = quad.step(x, u, plant)
+            x = step(x, u, plant)
             actions[:, k], states[:, k + 1] = u, x
     return {"states": states.cpu(), "actions": actions.cpu(), "p_ref": p_ref.float().cpu(),
             "params": params.float(), "seeds": seeds, "path": path_cpu}
