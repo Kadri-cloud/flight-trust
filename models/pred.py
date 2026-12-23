@@ -11,6 +11,7 @@ the validation flights, and labels its figures SMOKE.
 sweep: for kind in (U, P), n in [sweep] flights, seed in 0 .. seeds-1, train.run(kind, seed, n,
 budget) (a finished run with the same recipe is skipped), then evaluate it, and the nominal
 equations once, on the chosen split. Writes <root>/eval_<split>/<run>.csv and nominal.csv.
+A run that diverged is not evaluated, so figs lists it as missing.
 With --worker i/N, N processes or pods share the run list (share: every N-th run from the i-th) and
 each trains and evaluates only its own share; worker 0 also evaluates the nominal equations.
 
@@ -151,8 +152,15 @@ def sweep(smoke, split, cfg, device, worker="0/1"):
     t = nets.DT * torch.arange(1, s["horizon_steps"] + 1)
     names = [train.run_dir(k, seed, n, budget, cfg, root).name for k, n, seed in mine]
     for name in names + (["nominal"] if worker.startswith("0/") else []):      # the nominal once, by worker 0
-        model = (nets.Nominal(m["history"], m["substeps"], device) if name == "nominal"
-                 else nets.load(root / name / "model.pt", device)[0].eval())
+        if name == "nominal":
+            model = nets.Nominal(m["history"], m["substeps"], device)
+        else:
+            model, info = nets.load(root / name / "model.pt", device)
+            if info.get("stop") == "diverged":
+                (out / f"{name}.csv").unlink(missing_ok=True)      # figs must not find an older evaluation
+                print(f"{name}: diverged at update {info['updates_done']}, not evaluated")
+                continue
+            model.eval()
         r = summarise(*rollout_errors(model, S, A, s["horizon_steps"], device))
         with open(out / f"{name}.csv", "w", newline="") as fh:
             w = csv.writer(fh)

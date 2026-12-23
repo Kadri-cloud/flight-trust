@@ -6,8 +6,9 @@ Settings: configs/train.toml. Data: data/flights.pt (make data).
 Writes runs/<model>_n<flights>_s<seed>_u<updates>/: model.pt (the checkpoint with the lowest
 validation loss, loadable with models.nets.load) and curve.csv (one row per validation check).
 A run whose model.pt is marked finished is skipped, so a sweep can be restarted after an
-interruption. A run cut off part-way continues from its last resume.pt (6). Delete the run's
-folder to train it again.
+interruption. A run that diverged is skipped too, but it says so and never counts as a result
+(models/pred.py does not evaluate it). A run cut off part-way continues from its last resume.pt
+(6). Delete the run's folder to train it again.
 
 (1) Data. The run uses the first n flights of the shuffled train list, and fits the
     normaliser on them only (models/nets.py equation 1). Validation uses all 500
@@ -155,8 +156,10 @@ def run(kind, seed, n_flights, budget="short", cfg=None, device=None, root="runs
     out = run_dir(kind, seed, n_flights, budget, cfg, root)
     recipe = recipe_for(kind, n_flights, seed, N, t, m)
     if finished(out, recipe):
-        print(f"skip {out}: already finished with the same recipe")
-        return nets.load(out / "model.pt")[1]
+        info = nets.load(out / "model.pt")[1]
+        print(f"skip {out}: already finished with the same recipe" if info.get("stop") != "diverged" else
+              f"skip {out}: this run diverged at update {info['updates_done']}. Delete that folder to train it again.")
+        return info
     out.mkdir(parents=True, exist_ok=True)
 
     data = torch.load(data_config()["data"]["out"], weights_only=False)
