@@ -86,8 +86,7 @@ def make_data(n_flights=None, device="cuda"):
         p.noise_std = torch.tensor([NOISE], dtype=F64, device=device).expand(len(part), 4)
         noisy.append(quad.observe(part, p, generator=g).float().cpu())
     out["states"] = torch.cat(noisy).reshape(out["true_states"].shape)
-    out.update(tau=tau[:, 0].float(), split=flights.split(n, cfg["data"]["split_seed"]),
-               param_names=flights.PARAM_NAMES, config=cfg)
+    out.update(tau=tau[:, 0].float(), split=flights.split(n, cfg["data"]["split_seed"]), config=cfg)
     return out, bad
 
 
